@@ -1,9 +1,7 @@
 from __future__ import annotations
-from typing import Iterable
 import requests
 
 import pandas as pd
-import sqlalchemy as sa
 from sqlalchemy import text, create_engine
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from mkts_backend.config.db_config import DatabaseConfig

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from math import isfinite
-from typing import Any, TypedDict
+from typing import TypedDict
 
 import httpx
 from aiolimiter import AsyncLimiter

@@ -28,8 +28,6 @@ from mkts_backend.db.db_queries import get_update_age, read_jita_prices
 from mkts_backend.cli_tools.rich_display import (
     console,
     create_fit_status_table,
-    create_module_usage_table,
-    create_needed_table,
     print_fit_header,
     print_fit_summary,
     print_legend,
@@ -1058,11 +1056,6 @@ def display_fit_status(
 # Implementation lives in fit_check_module.py; re-exported here so existing
 # imports (e.g. `from mkts_backend.cli_tools.fit_check import module_command`)
 # keep working.
-from mkts_backend.cli_tools.fit_check_module import (  # noqa: E402
-    _resolve_module_identity,
-    _query_module_usage,
-    module_command,
-)
 
 
 # ── needed subcommand ──────────────────────────────────────────

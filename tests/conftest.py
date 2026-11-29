@@ -214,7 +214,6 @@ def temp_db_dir(tmp_path):
 @pytest.fixture
 def mock_database_config(temp_db_dir):
     """Mock DatabaseConfig to use temporary database files."""
-    original_init = None
 
     def mock_init(self, alias=None, dialect="sqlite+libsql", market_context=None):
         from mkts_backend.config.settings_service import SettingsService
@@ -258,7 +257,6 @@ def mock_database_config(temp_db_dir):
 @pytest.fixture
 def captured_database_calls():
     """Fixture to capture database calls and verify which database was used."""
-    calls = []
 
     class CallCapture:
         def __init__(self):

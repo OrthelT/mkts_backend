@@ -5,9 +5,8 @@ These tests cover contracts introduced by the fix round:
 - ``_execute_market_plan`` aborts cleanly when no markets are configured
 - the ``fit-manager`` handler defaults to 'primary' and warns in non-TTY sessions
 """
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-import pytest
 
 from mkts_backend.cli_tools import fit_update
 

@@ -1,4 +1,4 @@
-from sqlalchemy import String, Integer, DateTime, Float, Boolean, Index, event
+from sqlalchemy import String, Integer, DateTime, Float, Boolean, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from mkts_backend.db._update_log_mixin import UpdateLogMixin

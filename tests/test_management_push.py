@@ -584,7 +584,6 @@ class TestFittingsPush:
     ):
         """update_fit_workflow writes the fittings replica and the market
         replica; both must push exactly once for a single-market add."""
-        from mkts_backend.cli_tools import fit_update
 
         dbs = {}
         factory = _fittings_workflow_dbs_factory(tmp_path, fake_db_factory, dbs)
@@ -626,7 +625,6 @@ class TestFittingsPush:
         """The workflow runs once per configured market, but fittings is
         shared; the outer CLI invocation must push it only once, while each
         market alias it touched pushes exactly once too."""
-        from mkts_backend.cli_tools import fit_update
         from mkts_backend.config.market_context import MarketContext
 
         expected_markets = {

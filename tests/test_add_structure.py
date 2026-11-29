@@ -299,7 +299,6 @@ def test_upsert_is_idempotent(buildcost_engine):
 
 def test_upsert_rolls_back_on_midbatch_failure(tmp_path):
     """A failing row mid-batch must revert earlier rows in the same call."""
-    import numpy as np
 
     db_path = tmp_path / "rollback.db"
     engine = create_engine(f"sqlite:///{db_path}")

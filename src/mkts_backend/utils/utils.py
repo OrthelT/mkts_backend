@@ -1,9 +1,7 @@
 from __future__ import annotations
-from typing import Iterable
 import requests
 
 import pandas as pd
-import sqlalchemy as sa
 from sqlalchemy import text, create_engine
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from mkts_backend.config.db_config import DatabaseConfig
@@ -196,7 +194,7 @@ def init_databases(aliases: str | list[str] | None = None) -> None:
 
 def check_ship_target(fit_id: int):
     db = DatabaseConfig("wcmkt")
-    engine = db.remote_engine
+    engine = db.engine
     with engine.connect() as conn:
         stmt = text("SELECT * FROM ship_targets WHERE fit_id = :fit_id")
         res = conn.execute(stmt, {"fit_id": fit_id})

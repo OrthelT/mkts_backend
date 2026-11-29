@@ -5,7 +5,6 @@ Covers:
   - fetch_market_orders — paginated order fetching
   - fetch_history — sequential history fetching per type_id
 """
-import pytest
 import pandas as pd
 from unittest.mock import patch, MagicMock
 

@@ -10,7 +10,7 @@ Covers the core calculation pipeline:
 import pytest
 import pandas as pd
 import numpy as np
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import patch
 from sqlalchemy import create_engine
 
 

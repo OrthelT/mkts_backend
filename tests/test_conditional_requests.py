@@ -3,7 +3,6 @@ Tests for conditional HTTP request (ETag/Last-Modified) caching in ESI history f
 """
 import pytest
 import asyncio
-import sqlite3
 from unittest.mock import patch, MagicMock, AsyncMock
 from pathlib import Path
 
@@ -77,7 +76,6 @@ class TestLoadAndSaveESICache:
 
         mock_db = MagicMock()
         mock_db.engine = engine
-        mock_db.remote_engine = engine
 
         with patch("mkts_backend.db.db_handlers._get_db", return_value=mock_db):
             results = [
@@ -103,7 +101,6 @@ class TestLoadAndSaveESICache:
 
         mock_db = MagicMock()
         mock_db.engine = engine
-        mock_db.remote_engine = engine
 
         with patch("mkts_backend.db.db_handlers._get_db", return_value=mock_db):
             save_esi_cache(
@@ -130,7 +127,6 @@ class TestLoadAndSaveESICache:
 
         mock_db = MagicMock()
         mock_db.engine = engine
-        mock_db.remote_engine = engine
 
         with patch("mkts_backend.db.db_handlers._get_db", return_value=mock_db):
             save_esi_cache(
@@ -149,7 +145,6 @@ class TestLoadAndSaveESICache:
 
         mock_db = MagicMock()
         mock_db.engine = engine
-        mock_db.remote_engine = engine
 
         with patch("mkts_backend.db.db_handlers._get_db", return_value=mock_db):
             save_esi_cache(

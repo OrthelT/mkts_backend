@@ -8,7 +8,7 @@ actual command functions that the registry handlers call.
 """
 
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 
 # ---------------------------------------------------------------------------

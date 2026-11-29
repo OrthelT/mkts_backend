@@ -124,7 +124,7 @@ def parse_items(input_file: str, output_file: str):
         # Print summary
         total_market_value = sum(r['total_value'] for r in results)
         items_with_data = sum(1 for r in results if r['type_id'] != 'N/A')
-        print(f"\nSummary:")
+        print("\nSummary:")
         print(f"  Total items: {len(results)}")
         print(f"  Items with market data: {items_with_data}")
         print(f"  Total market value: {total_market_value:,.2f} ISK")

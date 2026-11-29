@@ -228,7 +228,8 @@ uv run mkts-backend fit-manager doctrine-remove-fit --doctrine-id=21 --fit-id=31
 
 `doctrine-add-fit` always asks which doctrine to use. `--skip-targets` keeps
 existing targets and skips the target prompts. `doctrine-remove-fit` unlinks a
-fit from one doctrine and keeps the fit.
+fit from one doctrine and keeps the fit. If no other doctrine in that market
+uses the fit, its market data and target are removed too.
 
 ### Targets and labels
 

@@ -159,7 +159,9 @@ identical default-market/help handling.
 - `fit-manager remove` acts on the selected market; `--market=all` removes
   everywhere. It deletes the shared `fittings_doctrine_fittings` links only when
   no other market still tracks the fit (`keep_doctrine_links`).
-  `doctrine-remove-fit` only unlinks fits. `list-fits`, `list-doctrines`, and
+  `doctrine-remove-fit` unlinks fits; it drops a fit's `doctrines` and
+  `ship_targets` rows only when no other doctrine in that market uses the fit.
+  `list-fits`, `list-doctrines`, and
   `doctrine-remove-fit` use one database; `--market=all` is read as primary.
 - Friendly-name commands write all configured markets, regardless of selection.
   `update-lead-ship` uses the selected market expansion instead.

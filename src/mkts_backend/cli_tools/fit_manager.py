@@ -642,7 +642,9 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
             "fit in that doctrine."
         ),
         notes=(
-            "Asks for confirmation. The fit stays in its other doctrines.\n"
+            "Asks for confirmation. The fit stays in its other doctrines. If no\n"
+            "other doctrine in the market uses it, its market data and target\n"
+            "are removed too.\n"
             "To stop tracking a fit in a market entirely, use remove."
         ),
         examples=(

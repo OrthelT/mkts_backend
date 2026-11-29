@@ -2788,18 +2788,16 @@ def doctrine_remove_fit_command(
     for fit_info in valid_fits:
         fit_id = fit_info["fit_id"]
         try:
-            # Step 1: Remove from doctrines table (market data)
-            rows_removed = remove_doctrines_for_fit(
-                fit_id, remote=remote, db_alias=db_alias
-            )
-
-            # Step 2: Remove from doctrine_map
-            remove_doctrine_map(doctrine_id, fit_id,
-                                remote=remote, db_alias=db_alias)
-
-            # Step 3: Remove from doctrine_fits
-            remove_doctrine_fits(doctrine_id, fit_id,
-                                 remote=remote, db_alias=db_alias)
+            # Steps 1-3: unlink from this doctrine in the market DB. The fit's
+            # doctrines and ship_targets rows go only if no other doctrine in
+            # this market still uses the fit.
+            db = DatabaseConfig(db_alias)
+            engine = db.remote_engine if remote else db.engine
+            try:
+                with engine.begin() as conn:
+                    _cleanup_fit_in_market(conn, fit_id, doctrine_id)
+            finally:
+                engine.dispose()
 
             touched_aliases.add(db_alias)
 
@@ -2827,9 +2825,7 @@ def doctrine_remove_fit_command(
                 )
 
             console.print(
-                f"[green]✓ Removed fit {fit_id}: {fit_info['fit_name']} ({
-                    rows_removed
-                } doctrine rows)[/green]"
+                f"[green]✓ Removed fit {fit_id}: {fit_info['fit_name']}[/green]"
             )
             success_count += 1
 

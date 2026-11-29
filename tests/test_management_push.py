@@ -1121,6 +1121,92 @@ class TestDoctrinePush:
                 text("SELECT count(*) FROM fittings_doctrine_fittings WHERE fitting_id = 503")
             ).scalar() == 0
 
+    def _seed_fit_in_doctrines(self, factory, market_alias, fit_id, doctrine_ids):
+        """Seed one fit linked to several doctrines, with market rows and a ship target."""
+        fittings_db = factory(alias="fittings")
+        with fittings_db.engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO fittings_fitting (id, name, description, ship_type_id) "
+                "VALUES (:id, 'Shared Fit', 'desc', 587)"
+            ), {"id": fit_id})
+            for did in doctrine_ids:
+                conn.execute(text(
+                    "INSERT INTO fittings_doctrine (id, name, description) "
+                    "VALUES (:did, 'Doctrine', '')"
+                ), {"did": did})
+                conn.execute(text(
+                    "INSERT INTO fittings_doctrine_fittings (doctrine_id, fitting_id) "
+                    "VALUES (:did, :fid)"
+                ), {"did": did, "fid": fit_id})
+        market_db = factory(alias=market_alias)
+        with market_db.engine.begin() as conn:
+            for did in doctrine_ids:
+                conn.execute(text(
+                    "INSERT INTO doctrine_map (fitting_id, doctrine_id) VALUES (:fid, :did)"
+                ), {"fid": fit_id, "did": did})
+                conn.execute(text(
+                    "INSERT INTO doctrine_fits (fit_id, doctrine_id) VALUES (:fid, :did)"
+                ), {"fid": fit_id, "did": did})
+            conn.execute(text("INSERT INTO doctrines (fit_id) VALUES (:fid), (:fid)"), {"fid": fit_id})
+            conn.execute(text("INSERT INTO ship_targets (fit_id) VALUES (:fid)"), {"fid": fit_id})
+        return market_db
+
+    def _count(self, db, sql):
+        with db.engine.connect() as conn:
+            return conn.execute(text(sql)).scalar()
+
+    def _patch_remove_dbs(self, monkeypatch, factory):
+        from mkts_backend.cli_tools import fit_update
+
+        monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
+        monkeypatch.setattr("mkts_backend.cli_tools.push.DatabaseConfig", factory)
+        monkeypatch.setattr("mkts_backend.utils.doctrine_update.DatabaseConfig", factory)
+        monkeypatch.setattr("mkts_backend.utils.parse_fits.DatabaseConfig", factory)
+
+    def test_doctrine_remove_fit_keeps_market_rows_for_fit_in_another_doctrine(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        """Unlinking a shared fit from one doctrine must not strip the other doctrine's data."""
+        from mkts_backend.cli_tools import fit_update
+
+        dbs = {}
+        factory = self._doctrine_remove_dbs_factory(tmp_path, fake_db_factory, dbs)
+        self._patch_remove_dbs(monkeypatch, factory)
+        market_alias = "wcmktnewkeeptest"
+        market_db = self._seed_fit_in_doctrines(factory, market_alias, 504, [13, 14])
+
+        assert fit_update.doctrine_remove_fit_command(
+            doctrine_id=13, fit_ids=[504], remote=False, interactive=False,
+            db_alias=market_alias,
+        )
+
+        assert self._count(market_db, "SELECT count(*) FROM doctrine_fits WHERE doctrine_id = 13") == 0
+        assert self._count(market_db, "SELECT count(*) FROM doctrine_map WHERE doctrine_id = 13") == 0
+        assert self._count(market_db, "SELECT count(*) FROM doctrine_fits WHERE doctrine_id = 14") == 1
+        assert self._count(market_db, "SELECT count(*) FROM doctrines WHERE fit_id = 504") == 2
+        assert self._count(market_db, "SELECT count(*) FROM ship_targets WHERE fit_id = 504") == 1
+
+    def test_doctrine_remove_fit_clears_market_rows_for_orphaned_fit(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        """Unlinking a fit from its last doctrine in a market drops its stock rows and target."""
+        from mkts_backend.cli_tools import fit_update
+
+        dbs = {}
+        factory = self._doctrine_remove_dbs_factory(tmp_path, fake_db_factory, dbs)
+        self._patch_remove_dbs(monkeypatch, factory)
+        market_alias = "wcmktnewkeeptest"
+        market_db = self._seed_fit_in_doctrines(factory, market_alias, 505, [15])
+
+        assert fit_update.doctrine_remove_fit_command(
+            doctrine_id=15, fit_ids=[505], remote=False, interactive=False,
+            db_alias=market_alias,
+        )
+
+        assert self._count(market_db, "SELECT count(*) FROM doctrine_fits WHERE fit_id = 505") == 0
+        assert self._count(market_db, "SELECT count(*) FROM doctrines WHERE fit_id = 505") == 0
+        assert self._count(market_db, "SELECT count(*) FROM ship_targets WHERE fit_id = 505") == 0
+
 
 class TestUpdateFitWorkflowCallSiteCoverage:
     """Guard against a new caller silently omitting the accumulator.

@@ -578,10 +578,13 @@ def update_fit_workflow(
       children so Turso cloud FK enforcement succeeds).
     - Propagates to each market alias in ``target_aliases`` (or ``[target_alias]``)
       inside one transaction per market.
-    - When ``uow`` is provided, participates in the caller's unit of work (the
-      caller pushes once on exit). When omitted, opens its own
-      :class:`ReplicaUnitOfWork` so standalone callers always push.
+    - Writes through the caller's ``uow``, which pushes once on exit. A market
+      whose transaction fails is logged and recorded in ``uow.failed``; the
+      other markets are still written.
     """
+    if not dry_run and uow is None:
+        raise ValueError("update_fit_workflow needs a uow unless dry_run=True")
+
     if metadata_override:
         metadata = FitMetadata(**metadata_override)
     elif fit_metadata_file:
@@ -617,78 +620,71 @@ def update_fit_workflow(
 
     type_ids = sorted({ship_type_id, *(item["type_id"] for item in parse_result.items)})
 
-    def _run_with_uow(active_uow: ReplicaUnitOfWork) -> None:
-        doctrine_fits: list[DoctrineFit] = []
-        with active_uow.read("sde") as sde_conn, active_uow.tx("fittings") as fconn:
-            # Parents first: Turso cloud enforces fittings_type foreign keys on push.
-            ensure_fittings_types(type_ids, conn=fconn, sde_conn=sde_conn)
-            upsert_fittings_fitting(metadata, ship_type_id, conn=fconn)
-            insert_fit_items_to_db(
-                parse_result.items,
-                fit_id=fit_id,
-                clear_existing=clear_existing,
-                conn=fconn,
-            )
-            for doctrine_id in metadata.doctrine_ids:
-                if not doctrine_exists(doctrine_id, conn=fconn):
-                    logger.info(
-                        f"Doctrine {doctrine_id} doesn't exist, creating it with name '{metadata.name}'"
-                    )
-                    create_doctrine(
-                        doctrine_id=doctrine_id,
-                        name=metadata.name,
-                        description=metadata.description,
-                        conn=fconn,
-                    )
-                    add_doctrine_to_watch(doctrine_id, conn=fconn)
-
-                ensure_doctrine_link(doctrine_id, fit_id, conn=fconn)
-                doctrine_fits.append(
-                    DoctrineFit.from_connections(
-                        fconn, sde_conn, doctrine_id, fit_id, metadata.target
-                    )
+    doctrine_fits: list[DoctrineFit] = []
+    with uow.read("sde") as sde_conn, uow.tx("fittings") as fconn:
+        # Parents first: Turso cloud enforces fittings_type foreign keys on push.
+        ensure_fittings_types(type_ids, conn=fconn, sde_conn=sde_conn)
+        upsert_fittings_fitting(metadata, ship_type_id, conn=fconn)
+        insert_fit_items_to_db(
+            parse_result.items,
+            fit_id=fit_id,
+            clear_existing=clear_existing,
+            conn=fconn,
+        )
+        for doctrine_id in metadata.doctrine_ids:
+            if not doctrine_exists(doctrine_id, conn=fconn):
+                logger.info(
+                    f"Doctrine {doctrine_id} doesn't exist, creating it with name '{metadata.name}'"
                 )
+                create_doctrine(
+                    doctrine_id=doctrine_id,
+                    name=metadata.name,
+                    description=metadata.description,
+                    conn=fconn,
+                )
+                add_doctrine_to_watch(doctrine_id, conn=fconn)
 
-        market_errors: list[tuple[str, Exception]] = []
-        with active_uow.read("fittings") as fconn:
-            for alias in aliases:
-                try:
-                    with active_uow.tx(alias) as mconn:
-                        for doctrine_fit in doctrine_fits:
-                            upsert_doctrine_fits(mconn, doctrine_fit, market_flag=market_flag)
-                            upsert_doctrine_map(mconn, doctrine_fit.doctrine_id, doctrine_fit.fit_id)
+            ensure_doctrine_link(doctrine_id, fit_id, conn=fconn)
+            doctrine_fits.append(
+                DoctrineFit.from_connections(
+                    fconn, sde_conn, doctrine_id, fit_id, metadata.target
+                )
+            )
 
-                        upsert_ship_target(
-                            mconn,
-                            fit_id=fit_id,
-                            fit_name=parse_result.fit_name,
-                            ship_id=ship_type_id,
-                            ship_name=parse_result.ship_name,
-                            ship_target=metadata.target,
-                        )
-                        refresh_doctrines_for_fit(
-                            mconn,
-                            fit_id=fit_id,
-                            ship_id=ship_type_id,
-                            ship_name=parse_result.ship_name,
-                            fittings_conn=fconn,
-                        )
-                        add_missing_items_to_watchlist(type_ids, db_alias=alias, conn=mconn)
-                except Exception as exc:
-                    logger.exception(
-                        f"Failed to update market {alias} for fit_id={fit_id}: {exc}"
+    failed_markets: list[str] = []
+    with uow.read("fittings") as fconn:
+        for alias in aliases:
+            try:
+                with uow.tx(alias) as mconn:
+                    for doctrine_fit in doctrine_fits:
+                        upsert_doctrine_fits(mconn, doctrine_fit, market_flag=market_flag)
+                        upsert_doctrine_map(mconn, doctrine_fit.doctrine_id, doctrine_fit.fit_id)
+
+                    upsert_ship_target(
+                        mconn,
+                        fit_id=fit_id,
+                        fit_name=parse_result.fit_name,
+                        ship_id=ship_type_id,
+                        ship_name=parse_result.ship_name,
+                        ship_target=metadata.target,
                     )
-                    market_errors.append((alias, exc))
-        return market_errors
+                    refresh_doctrines_for_fit(
+                        mconn,
+                        fit_id=fit_id,
+                        ship_id=ship_type_id,
+                        ship_name=parse_result.ship_name,
+                        fittings_conn=fconn,
+                    )
+                    add_missing_items_to_watchlist(type_ids, db_alias=alias, conn=mconn)
+            except Exception as exc:
+                logger.exception(
+                    f"Failed to update market {alias} for fit_id={fit_id}: {exc}"
+                )
+                failed_markets.append(alias)
 
-    if uow is not None:
-        _run_with_uow(uow)
+    if failed_markets:
+        logger.error(f"Fit update for fit_id={fit_id} failed in: {', '.join(failed_markets)}")
     else:
-        with ReplicaUnitOfWork() as own_uow:
-            market_errors = _run_with_uow(own_uow)
-        if market_errors:
-            raise market_errors[0][1]
-
-    logger.info(
-        f"Completed fit update for fit_id={fit_id}, doctrine_ids={metadata.doctrine_ids}"
-    )
+        logger.info(
+            f"Completed fit update for fit_id={fit_id}, doctrine_ids={metadata.doctrine_ids}"
+        )

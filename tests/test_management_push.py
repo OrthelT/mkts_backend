@@ -37,6 +37,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from sqlalchemy import text
 
 from mkts_backend.cli_tools.fit_manager import handle_fit_manager
@@ -657,7 +658,7 @@ class TestFittingsPush:
             assert dbs[alias].pushes == 1, {a: d.pushes for a, d in dbs.items()}
 
     def test_add_fails_when_one_market_replica_cannot_be_opened(
-        self, tmp_path, monkeypatch, fake_db_factory, capsys
+        self, tmp_path, monkeypatch, fake_db_factory, capsys, caplog
     ):
         """A market replica that raises before its transaction starts (for
         example a remote mismatch) must fail the command. The fittings write
@@ -695,7 +696,10 @@ class TestFittingsPush:
             "all",
         ) is False
 
-        assert "Saved fit" not in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Saved fit" not in out
+        assert f"not saved to: {broken}" in out
+        assert "Completed fit update" not in caplog.text
         assert dbs["fittings"].pushes == 1
         for alias in markets[:-1]:
             assert dbs[alias].pushes == 1, {a: d.pushes for a, d in dbs.items()}
@@ -1291,6 +1295,14 @@ class TestUpdateFitWorkflowCallSiteCoverage:
         assert not missing, f"update_fit_workflow write call sites missing uow=: {missing}"
 
 
+def test_update_fit_workflow_write_requires_a_unit_of_work():
+    """Without a unit of work nothing would push the write."""
+    from mkts_backend.utils.parse_fits import update_fit_workflow
+
+    with pytest.raises(ValueError, match="uow"):
+        update_fit_workflow(fit_id=1, fit_file="unused.txt", metadata_override={})
+
+
 # ---------------------------------------------------------------------------
 # TestMultiAliasPush (Task 11) — _execute_market_plan's two write loops
 # ---------------------------------------------------------------------------
@@ -1367,7 +1379,7 @@ class TestMultiAliasPush:
 
         applied: list[tuple[str, int]] = []
 
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             conn.execute(
                 text("INSERT INTO marker (alias, fit_id) VALUES (:a, :f)"),
                 {"a": alias, "f": p["fit_id"]},
@@ -1411,7 +1423,7 @@ class TestMultiAliasPush:
         )
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
 
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             if alias == "aliasB":
                 # One of the four exception types _execute_market_plan's
                 # bucket-level except actually catches (see the source);
@@ -1463,7 +1475,7 @@ class TestMultiAliasPush:
         )
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
 
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             assert step_type == "remove_row"
             conn.execute(
                 text("INSERT INTO marker (alias, fit_id) VALUES (:a, :f)"),
@@ -1532,7 +1544,7 @@ class TestMultiAliasPush:
         )
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
 
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             conn.execute(
                 text("INSERT INTO marker (alias, fit_id) VALUES (:a, :f)"),
                 {"a": alias, "f": p["fit_id"]},
@@ -1590,7 +1602,7 @@ class TestMultiAliasPush:
         )
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
 
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             # A generic (non-DB) exception — hits the inner "step failure"
             # except, not the outer bucket-level except.
             raise RuntimeError("non-fatal step error")
@@ -1611,6 +1623,41 @@ class TestMultiAliasPush:
             "the bucket did not roll back, so its alias must still be pushed"
         )
 
+    def test_provisioning_reuses_the_open_fittings_connection(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        from mkts_backend.cli_tools import fit_update
+
+        dbs = {}
+        factory = self._plan_dbs_factory(tmp_path, fake_db_factory, dbs)
+        monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
+        self._patch_flag_and_aliases(
+            monkeypatch, fit_update,
+            flag_map={"flagB": {"aliasB"}},
+            configured=["aliasA", "aliasB"],
+        )
+        prep_conns, provision_conns = [], []
+        monkeypatch.setattr(
+            fit_update, "_prepare_watchlist_for_fit",
+            lambda p, alias, *, conn=None, fittings_conn=None: prep_conns.append(fittings_conn),
+        )
+        monkeypatch.setattr(
+            fit_update, "_provision_fit_in_market",
+            lambda conn, p, market_flag, fittings_conn=None: provision_conns.append(fittings_conn),
+        )
+
+        # No alias holds the fit yet, so aliasB gets one "provision" step.
+        plans = [
+            {"fit_id": 1, "doctrine_id": 10, "action": "update",
+             "market_flag": "unassigned", "new_flag": "flagB", "doctrine_name": "D"},
+        ]
+
+        fit_update._execute_market_plan(plans, db_alias="aliasA")
+
+        assert len(provision_conns) == 1
+        assert provision_conns[0] is not None
+        assert provision_conns[0] is prep_conns[0]
+
     def test_failed_step_rolls_back_its_own_writes(
         self, tmp_path, monkeypatch, fake_db_factory
     ):
@@ -1628,7 +1675,7 @@ class TestMultiAliasPush:
         )
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
 
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             conn.execute(
                 text("INSERT INTO marker (alias, fit_id) VALUES (:a, :f)"),
                 {"a": alias, "f": p["fit_id"]},
@@ -1675,7 +1722,7 @@ class TestMultiAliasPush:
 
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", fake_prepare_watchlist)
         monkeypatch.setattr(
-            fit_update, "_apply_step", lambda conn, step_type, p, arg, alias="": True
+            fit_update, "_apply_step", lambda conn, step_type, p, arg, alias="", fittings_conn=None: True
         )
 
         plans = [
@@ -1860,7 +1907,13 @@ class TestDoctrineAddFitPush:
 
         dbs = {}
         self._patch_common(monkeypatch, fit_update, dbs, tmp_path, fake_db_factory)
-        monkeypatch.setattr(fit_update, "_provision_fit_in_market", lambda conn, p, market_flag: False)
+        provision_conns = []
+
+        def fake_provision(conn, p, market_flag, fittings_conn=None):
+            provision_conns.append(fittings_conn)
+            return False
+
+        monkeypatch.setattr(fit_update, "_provision_fit_in_market", fake_provision)
 
         result = fit_update.doctrine_add_fit_command(
             doctrine_id=10, fit_ids=[1], target=100, market_flag="all",
@@ -1868,6 +1921,9 @@ class TestDoctrineAddFitPush:
         )
 
         assert result is True
+        assert provision_conns and None not in provision_conns, (
+            "provisioning must reuse the unit of work's fittings connection"
+        )
         assert set(dbs) == {"fittings", "sde", "aliasA", "aliasB"}
         assert dbs["sde"].pushes == 0, "sde is read-only"
         assert dbs["fittings"].pushes == 1, {a: d.pushes for a, d in dbs.items()}
@@ -1889,7 +1945,7 @@ class TestDoctrineAddFitPush:
 
         calls: list[int] = []
 
-        def fake_provision(conn, p, market_flag):
+        def fake_provision(conn, p, market_flag, fittings_conn=None):
             calls.append(p["fit_id"])
             if len(calls) == 2:
                 # aliasA (first in the deterministic ["aliasA", "aliasB"]

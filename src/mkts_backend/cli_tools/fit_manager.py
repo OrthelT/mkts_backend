@@ -174,6 +174,8 @@ def _write_fit(
             market_flag=market_flag,
         )
     if not uow.ok:
+        failed = sorted(uow.failed | uow.failed_pushes)
+        print(f"Fit {fit_id} was not saved to: {', '.join(failed)}")
         return False
     print(f"Saved fit {fit_id} to {', '.join(db_aliases)}")
     return True

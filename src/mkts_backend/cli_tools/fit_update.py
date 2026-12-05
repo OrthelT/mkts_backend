@@ -930,7 +930,7 @@ def _provision_fit_in_market(
     p: dict,
     market_flag: str,
     *,
-    fittings_conn=None,
+    fittings_conn,
 ) -> bool:
     """Write every per-fit-per-market row inside the caller's transaction."""
     doctrine_fit = DoctrineFit.from_resolved(
@@ -994,7 +994,9 @@ def _report_lead_ship(adopted: bool, fit_id: int, doctrine_id: int) -> None:
         )
 
 
-def _apply_step(conn, step_type: str, p: dict, arg, alias: str = "") -> bool:
+def _apply_step(
+    conn, step_type: str, p: dict, arg, alias: str = "", *, fittings_conn=None
+) -> bool:
     """Apply one provisioning step within a caller-owned transaction."""
     fit_id = p["fit_id"]
     doctrine_id = p["doctrine_id"]
@@ -1005,14 +1007,18 @@ def _apply_step(conn, step_type: str, p: dict, arg, alias: str = "") -> bool:
             conn, fit_id, new_flag, doctrine_id=doctrine_id, db_label=alias
         )
         if _needs_provisioning(conn, fit_id, doctrine_id=doctrine_id):
-            adopted = _provision_fit_in_market(conn, p, market_flag=new_flag)
+            adopted = _provision_fit_in_market(
+                conn, p, market_flag=new_flag, fittings_conn=fittings_conn
+            )
             console.print(f"  [green]Provisioned[/green] missing data for fit {fit_id}")
             _report_lead_ship(adopted, fit_id, doctrine_id)
             return True
         return False
 
     if step_type == "provision":
-        adopted = _provision_fit_in_market(conn, p, market_flag=arg)
+        adopted = _provision_fit_in_market(
+            conn, p, market_flag=arg, fittings_conn=fittings_conn
+        )
         _report_lead_ship(adopted, fit_id, doctrine_id)
         return True
 
@@ -1023,7 +1029,9 @@ def _apply_step(conn, step_type: str, p: dict, arg, alias: str = "") -> bool:
     if step_type == "heal_if_needed":
         new_flag = arg
         if _needs_provisioning(conn, fit_id, doctrine_id=doctrine_id):
-            adopted = _provision_fit_in_market(conn, p, market_flag=new_flag)
+            adopted = _provision_fit_in_market(
+                conn, p, market_flag=new_flag, fittings_conn=fittings_conn
+            )
             console.print(f"  [green]Provisioned[/green] missing data for fit {fit_id}")
             _report_lead_ship(adopted, fit_id, doctrine_id)
             return True
@@ -1042,7 +1050,8 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
 
     Groups every write by market DB alias so each replica is opened once,
     written inside one transaction per phase via :class:`ReplicaUnitOfWork`,
-    and pushed once at exit (skipping any alias whose transaction rolled back).
+    and pushed once at exit. An alias is skipped only when none of its
+    transactions committed.
     Each step runs in a SAVEPOINT: a step that fails with a non-DB error rolls
     back alone and the rest of its market's transaction still commits.
     """
@@ -1152,7 +1161,9 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
                             current_fit_id = p["fit_id"]
                             try:
                                 with savepoint(conn):
-                                    did_work = _apply_step(conn, step_type, p, arg, alias=alias)
+                                    did_work = _apply_step(
+                                        conn, step_type, p, arg, alias=alias, fittings_conn=fconn
+                                    )
                             except _DB_ERRORS:
                                 raise
                             except Exception as step_err:
@@ -1714,7 +1725,9 @@ def doctrine_add_fit_command(
                                 "doctrine_name": doctrine_fit.doctrine_name,
                                 "target": fit_target,
                             }
-                            adopted = _provision_fit_in_market(conn, p, market_flag=market_flag)
+                            adopted = _provision_fit_in_market(
+                                conn, p, market_flag=market_flag, fittings_conn=fconn
+                            )
                             _report_lead_ship(adopted, doctrine_fit.fit_id, doctrine_fit.doctrine_id)
                     for _, doctrine_fit, _ in prepared:
                         fit_alias_success[doctrine_fit.fit_id] += 1

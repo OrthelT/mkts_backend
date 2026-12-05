@@ -7,7 +7,7 @@ pushing in one place:
 
     with ReplicaUnitOfWork() as uow:
         with uow.tx("fittings") as conn:
-            ensure_doctrine_link(conn, doctrine_id, fit_id)
+            ensure_doctrine_link(doctrine_id, fit_id, conn=conn)
         for alias in target_aliases:
             with uow.tx(alias) as conn:
                 upsert_doctrine_fits(conn, doctrine_fit, market_flag=market_flag)
@@ -69,11 +69,9 @@ class ReplicaUnitOfWork:
         self,
         *,
         auto_push: bool = True,
-        skip_failed_on_push: bool = False,
         db_factory: Callable[[str], DatabaseConfig] | None = None,
     ) -> None:
         self._auto_push = auto_push
-        self._skip_failed_on_push = skip_failed_on_push
         self._db_factory = db_factory
 
         self._dbs: dict[str, DatabaseConfig] = {}
@@ -140,7 +138,8 @@ class ReplicaUnitOfWork:
 
         Re-entering ``tx()`` for an alias that already has an active
         transaction yields the existing connection without starting a second
-        transaction. If the replica cannot be opened or the outermost
+        transaction; the outermost call's ``auto_touch`` decides whether the
+        alias is pushed. If the replica cannot be opened or the outermost
         transaction rolls back, the alias is recorded in ``self.failed`` and
         the exception propagates.
 
@@ -180,12 +179,6 @@ class ReplicaUnitOfWork:
         self.touched.add(canonical)
         return canonical
 
-    def mark_failed(self, alias: str) -> str:
-        """Mark ``alias`` as failed so it is excluded from pushes (by default)."""
-        canonical = getattr(self.db(alias), "alias", alias)
-        self.failed.add(canonical)
-        return canonical
-
     def dispose_all(self) -> None:
         """Dispose every engine opened through this unit of work."""
         for canonical in list(self._engines_opened):
@@ -195,13 +188,8 @@ class ReplicaUnitOfWork:
         self._engines_opened.clear()
 
     def push_touched(self) -> bool:
-        """Push every eligible touched replica once, in sorted canonical order."""
-        targets = (
-            sorted(self.touched - self.failed)
-            if self._skip_failed_on_push
-            else sorted(self.touched)
-        )
-        for canonical in targets:
+        """Push every touched replica once, in sorted canonical order."""
+        for canonical in sorted(self.touched):
             if push_db(self._dbs[canonical]):
                 self.pushed.add(canonical)
             else:

@@ -435,30 +435,16 @@ def refresh_doctrines_for_fit(
     ship_id: int,
     ship_name: str,
     *,
-    fittings_conn=None,
+    fittings_conn,
 ) -> None:
     """Rebuild ``doctrines`` rows for a fit based on ``fittings_fittingitem``."""
-    if fittings_conn is not None:
-        rows = fittings_conn.execute(
-            text(
-                "SELECT type_id, SUM(quantity) as qty FROM fittings_fittingitem "
-                "WHERE fit_id = :fit_id GROUP BY type_id"
-            ),
-            {"fit_id": fit_id},
-        ).fetchall()
-    else:
-        fittings_engine = DatabaseConfig("fittings").engine
-        try:
-            with fittings_engine.connect() as fconn:
-                rows = fconn.execute(
-                    text(
-                        "SELECT type_id, SUM(quantity) as qty FROM fittings_fittingitem "
-                        "WHERE fit_id = :fit_id GROUP BY type_id"
-                    ),
-                    {"fit_id": fit_id},
-                ).fetchall()
-        finally:
-            fittings_engine.dispose()
+    rows = fittings_conn.execute(
+        text(
+            "SELECT type_id, SUM(quantity) as qty FROM fittings_fittingitem "
+            "WHERE fit_id = :fit_id GROUP BY type_id"
+        ),
+        {"fit_id": fit_id},
+    ).fetchall()
 
     components = [(row.type_id, row.qty) for row in rows]
     if ship_id not in [c[0] for c in components]:

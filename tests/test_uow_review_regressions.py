@@ -489,7 +489,7 @@ class TestFinding9HealWorkCounted:
         )
         monkeypatch.setattr(fit_update, "_flag_to_aliases", lambda flag: {"aliasA"})
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
-        monkeypatch.setattr(fit_update, "_apply_step", lambda conn, step_type, p, arg, alias="": True)
+        monkeypatch.setattr(fit_update, "_apply_step", lambda conn, step_type, p, arg, alias="", fittings_conn=None: True)
 
         # _plan_market_action emits action="skip" when market_flag == target_market
         plan = fit_update._plan_market_action(
@@ -556,7 +556,7 @@ class TestFinding10WatchlistPrepInsideUow:
         )
 
         # aliasA succeeds; aliasB raises a DB error after watchlist prep ran inside uow.tx(aliasB)
-        def fake_apply_step(conn, step_type, p, arg, alias=""):
+        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
             if alias == "aliasB":
                 raise ConnectionError("bucket failed after watchlist prep")
             return True
@@ -649,7 +649,7 @@ class TestFinding10WatchlistPrepInsideUow:
         # Provisioning fails with DB error -> watchlist insert must roll back with it
         monkeypatch.setattr(
             fit_update, "_provision_fit_in_market",
-            lambda conn, p, market_flag: (_ for _ in ()).throw(ConnectionError("outage")),
+            lambda conn, p, market_flag, fittings_conn=None: (_ for _ in ()).throw(ConnectionError("outage")),
         )
 
         result = fit_update.doctrine_add_fit_command(

@@ -34,7 +34,7 @@ def add_watchlist(args: list[str], market_alias: str = "primary") -> bool:
     """Add items to the watchlist for the specified market(s).
 
     Args:
-        args: Raw CLI arguments (used to extract --type_id, --file, and --local).
+        args: Raw CLI arguments (used to extract --type_id and --file).
         market_alias: Normalized market alias from parse_market_args
                       ("primary", "deployment", "market3", or "all").
 

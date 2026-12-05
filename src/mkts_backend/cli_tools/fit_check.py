@@ -1052,12 +1052,6 @@ def display_fit_status(
     return result
 
 
-# ── module subcommand ──────────────────────────────────────────
-# Implementation lives in fit_check_module.py; re-exported here so existing
-# imports (e.g. `from mkts_backend.cli_tools.fit_check import module_command`)
-# keep working.
-
-
 # ── needed subcommand ──────────────────────────────────────────
 # Implementation lives in fit_check_needed.py; re-exported for backward
 # compatibility with existing imports.

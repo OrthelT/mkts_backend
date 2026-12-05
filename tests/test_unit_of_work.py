@@ -299,3 +299,44 @@ class TestReplicaUnitOfWork:
 
         assert uow.touched == {"m"}
         assert db.pushes == 0
+
+
+class TestSavepoint:
+    def test_failed_block_rolls_back_alone(self, tmp_path, fake_db_factory):
+        from mkts_backend.db.unit_of_work import savepoint
+
+        db = fake_db_factory(tmp_path / "m.db", alias="market")
+        _init_items_table(db)
+
+        with ReplicaUnitOfWork(db_factory={"market": db}.__getitem__) as uow:
+            with uow.tx("market") as conn:
+                with pytest.raises(ValueError):
+                    with savepoint(conn):
+                        conn.execute(text("INSERT INTO items VALUES (1, 'failed')"))
+                        raise ValueError("step failed")
+                with savepoint(conn):
+                    conn.execute(text("INSERT INTO items VALUES (2, 'kept')"))
+
+        with db.engine.connect() as conn:
+            assert conn.execute(text("SELECT id FROM items")).fetchall() == [(2,)]
+
+    def test_released_savepoint_rolls_back_with_the_enclosing_transaction(
+        self, tmp_path, fake_db_factory
+    ):
+        """The driver opens a transaction only at the first DML statement, so a
+        SAVEPOINT issued first would commit on RELEASE and survive this rollback."""
+        from mkts_backend.db.unit_of_work import savepoint
+
+        db = fake_db_factory(tmp_path / "m.db", alias="market")
+        _init_items_table(db)
+
+        with ReplicaUnitOfWork(db_factory={"market": db}.__getitem__) as uow:
+            with pytest.raises(ConnectionError):
+                with uow.tx("market") as conn:
+                    with savepoint(conn):
+                        conn.execute(text("INSERT INTO items VALUES (1, 'released')"))
+                    raise ConnectionError("bucket failed")
+
+        with db.engine.connect() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM items")).scalar() == 0
+        assert db.pushes == 0

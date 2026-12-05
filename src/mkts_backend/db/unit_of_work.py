@@ -47,6 +47,21 @@ from mkts_backend.config.db_config import DatabaseConfig
 from mkts_backend.db.push import push_db
 
 
+@contextmanager
+def savepoint(conn: Connection) -> Iterator[None]:
+    """Run a block in a SAVEPOINT, so an error rolls back that block alone.
+
+    pyturso and pysqlite open a transaction only at the first DML statement.
+    A SAVEPOINT issued before that becomes the outermost transaction: its
+    RELEASE commits, and a rollback of the enclosing transaction no longer
+    undoes it. Open the transaction explicitly first.
+    """
+    if not conn.connection.dbapi_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN")
+    with conn.begin_nested():
+        yield
+
+
 class ReplicaUnitOfWork:
     """Coordinate transactions, engine disposal, and Turso pushes across replicas."""
 

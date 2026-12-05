@@ -1458,7 +1458,7 @@ class TestMultiAliasPush:
         monkeypatch.setattr("mkts_backend.cli_tools.push.DatabaseConfig", factory)
         self._patch_flag_and_aliases(
             monkeypatch, fit_update,
-            flag_map={},
+            flag_map={"flagA": {"aliasA"}},
             configured=["aliasA", "aliasB"],
         )
         monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
@@ -1484,11 +1484,12 @@ class TestMultiAliasPush:
         monkeypatch.setattr(fit_update, "remove_doctrines_for_fit", fake_remove_doctrines_for_fit)
         monkeypatch.setattr(fit_update, "remove_ship_target", lambda conn, fid: 0)
 
-        # A single "remove" plan: Phase 3 only ever writes the canonical
-        # alias (aliasA). aliasB is untouched until Phase 4's orphan-cleanup
-        # pass, which iterates every configured alias.
+        # A single "remove" plan whose flag covers only aliasA: Phase 3
+        # writes aliasA alone. aliasB is untouched until Phase 4's
+        # orphan-cleanup pass, which iterates every configured alias.
         plans = [
-            {"fit_id": 3, "doctrine_id": 20, "action": "remove", "doctrine_name": "D"},
+            {"fit_id": 3, "doctrine_id": 20, "action": "remove",
+             "remove_flag": "flagA", "doctrine_name": "D"},
         ]
 
         result = fit_update._execute_market_plan(plans, db_alias="aliasA")
@@ -1609,6 +1610,190 @@ class TestMultiAliasPush:
         assert dbs["aliasA"].pushes == 1, (
             "the bucket did not roll back, so its alias must still be pushed"
         )
+
+    def test_failed_step_rolls_back_its_own_writes(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        """A step that writes and then raises a non-DB error must not leave
+        its partial writes in the bucket that is committed and pushed."""
+        from mkts_backend.cli_tools import fit_update
+
+        dbs = {}
+        factory = self._plan_dbs_factory(tmp_path, fake_db_factory, dbs)
+        monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
+        self._patch_flag_and_aliases(
+            monkeypatch, fit_update,
+            flag_map={"flagA": {"aliasA"}},
+            configured=["aliasA"],
+        )
+        monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
+
+        def fake_apply_step(conn, step_type, p, arg, alias=""):
+            conn.execute(
+                text("INSERT INTO marker (alias, fit_id) VALUES (:a, :f)"),
+                {"a": alias, "f": p["fit_id"]},
+            )
+            if p["fit_id"] == 1:
+                raise ValueError("type_id missing from sdetypes")
+            return True
+
+        monkeypatch.setattr(fit_update, "_apply_step", fake_apply_step)
+
+        plans = [
+            {"fit_id": fid, "doctrine_id": 10, "action": "update",
+             "market_flag": "flagA", "new_flag": "flagA", "doctrine_name": "D"}
+            for fid in (1, 2)
+        ]
+
+        result = fit_update._execute_market_plan(plans, db_alias="aliasA")
+
+        assert result["step_failures"] == 1
+        assert dbs["aliasA"].pushes == 1
+        with dbs["aliasA"].engine.connect() as conn:
+            assert conn.execute(text("SELECT fit_id FROM marker")).fetchall() == [(2,)]
+
+    def test_failed_watchlist_prep_rolls_back_and_counts_as_step_failure(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        from mkts_backend.cli_tools import fit_update
+
+        dbs = {}
+        factory = self._plan_dbs_factory(tmp_path, fake_db_factory, dbs)
+        monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
+        self._patch_flag_and_aliases(
+            monkeypatch, fit_update,
+            flag_map={"flagA": {"aliasA"}},
+            configured=["aliasA"],
+        )
+
+        def fake_prepare_watchlist(p, alias, *, conn=None, fittings_conn=None):
+            conn.execute(
+                text("INSERT INTO marker (alias, fit_id) VALUES ('watchlist', :f)"),
+                {"f": p["fit_id"]},
+            )
+            raise ValueError("no SDE type info")
+
+        monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", fake_prepare_watchlist)
+        monkeypatch.setattr(
+            fit_update, "_apply_step", lambda conn, step_type, p, arg, alias="": True
+        )
+
+        plans = [
+            {"fit_id": 1, "doctrine_id": 10, "action": "update",
+             "market_flag": "flagA", "new_flag": "flagA", "doctrine_name": "D"},
+        ]
+
+        result = fit_update._execute_market_plan(plans, db_alias="aliasA")
+
+        assert result["step_failures"] == 1
+        with dbs["aliasA"].engine.connect() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM marker")).scalar() == 0
+
+
+class TestUnassignRemovesRowWhereItLives:
+    """``unassign-market`` must delete the ``doctrine_fits`` row from every
+    market database that holds it, not only from the selected market's."""
+
+    _FLAGS = {
+        "primary": {"aliasA", "aliasC"},
+        "deployment": {"aliasB"},
+        "all": {"aliasA", "aliasB", "aliasC"},
+    }
+
+    def _setup(self, tmp_path, monkeypatch, fake_db_factory, rows):
+        """Create three market DBs and seed ``rows`` as {alias: market_flag}."""
+        from mkts_backend.cli_tools import fit_update
+
+        dbs = {}
+        for alias in ("aliasA", "aliasB", "aliasC"):
+            db = fake_db_factory(tmp_path / f"{alias}.db", alias=alias)
+            with db.engine.begin() as conn:
+                conn.execute(text(
+                    "CREATE TABLE doctrine_fits (doctrine_id INTEGER, fit_id INTEGER, "
+                    "market_flag TEXT, doctrine_name TEXT, fit_name TEXT, ship_name TEXT, "
+                    "ship_type_id INTEGER, target INTEGER)"
+                ))
+                conn.execute(text(
+                    "CREATE TABLE doctrine_map (doctrine_id INTEGER, fitting_id INTEGER)"
+                ))
+                conn.execute(text("CREATE TABLE doctrines (fit_id INTEGER)"))
+                conn.execute(text("CREATE TABLE ship_targets (fit_id INTEGER)"))
+                if alias in rows:
+                    conn.execute(
+                        text(
+                            "INSERT INTO doctrine_fits VALUES "
+                            "(20, 500, :flag, 'D', 'F', 'Rifter', 587, 10)"
+                        ),
+                        {"flag": rows[alias]},
+                    )
+                    conn.execute(text("INSERT INTO doctrine_map VALUES (20, 500)"))
+            dbs[alias] = db
+
+        monkeypatch.setattr(
+            fit_update, "DatabaseConfig",
+            lambda alias=None, market_context=None: dbs[alias],
+        )
+        monkeypatch.setattr(
+            fit_update, "_configured_market_db_aliases",
+            lambda market_flag=None: ["aliasA", "aliasB", "aliasC"],
+        )
+        monkeypatch.setattr(
+            fit_update, "_flag_to_aliases", lambda flag: set(self._FLAGS.get(flag, ()))
+        )
+        return fit_update, dbs
+
+    @staticmethod
+    def _aliases_holding_row(dbs):
+        held = set()
+        for alias, db in dbs.items():
+            with db.engine.connect() as conn:
+                if conn.execute(text("SELECT COUNT(*) FROM doctrine_fits")).scalar():
+                    held.add(alias)
+        return held
+
+    def test_unassign_all_removes_row_found_only_in_another_market(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        fit_update, dbs = self._setup(
+            tmp_path, monkeypatch, fake_db_factory, {"aliasB": "deployment"}
+        )
+
+        result = fit_update.unassign_market_command(
+            500, "all", db_alias="aliasA", skip_confirm=True
+        )
+
+        assert result["deleted"] == 1
+        assert self._aliases_holding_row(dbs) == set()
+        assert dbs["aliasB"].pushes == 1
+
+    def test_unassign_one_market_removes_row_from_every_db_its_flag_covers(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        fit_update, dbs = self._setup(
+            tmp_path, monkeypatch, fake_db_factory,
+            {"aliasA": "primary", "aliasB": "deployment", "aliasC": "primary"},
+        )
+
+        fit_update.unassign_market_command(
+            500, "primary", db_alias="aliasA", skip_confirm=True
+        )
+
+        assert self._aliases_holding_row(dbs) == {"aliasB"}
+
+    def test_unassign_removes_row_from_the_db_it_was_found_in(
+        self, tmp_path, monkeypatch, fake_db_factory
+    ):
+        """A row flagged ``primary`` but stored in the deployment database is
+        found through the fallback lookup and must be deleted there."""
+        fit_update, dbs = self._setup(
+            tmp_path, monkeypatch, fake_db_factory, {"aliasB": "primary"}
+        )
+
+        fit_update.unassign_market_command(
+            500, "primary", db_alias="aliasA", skip_confirm=True
+        )
+
+        assert self._aliases_holding_row(dbs) == set()
 
 
 class TestDoctrineAddFitPush:

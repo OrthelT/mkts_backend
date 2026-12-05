@@ -29,7 +29,7 @@ from mkts_backend.config import DatabaseConfig
 from mkts_backend.config import db_config as _db_config_module
 from mkts_backend.config.logging_config import configure_logging
 from mkts_backend.config.market_context import MarketContext
-from mkts_backend.db.unit_of_work import ReplicaUnitOfWork
+from mkts_backend.db.unit_of_work import ReplicaUnitOfWork, savepoint
 from mkts_backend.utils.db_utils import add_missing_items_to_watchlist
 from mkts_backend.utils.doctrine_update import (
     DoctrineFit,
@@ -751,6 +751,7 @@ def _get_doctrine_fits_rows(
 ) -> List[dict]:
     """Get ``doctrine_fits`` rows for a fit, optionally filtered by ``doctrine_id``."""
     with _uow(auto_push=False) as uow:
+        found_in = uow.db(db_alias).alias
         with uow.read(db_alias) as conn:
             if doctrine_id is not None:
                 result = conn.execute(
@@ -772,6 +773,7 @@ def _get_doctrine_fits_rows(
                 ).fetchall()
     return [
         {
+            "db_alias": found_in,
             "doctrine_id": r[0],
             "fit_id": r[1],
             "market_flag": r[2],
@@ -830,6 +832,7 @@ def _plan_market_action(
         if target_market in ("both", "all"):
             plan["action"] = "remove"
             plan["new_flag"] = None
+            plan["remove_flag"] = "all"
             plan["reason"] = "Remove from all markets"
         elif current_flag in ("both", "all"):
             new_flag = "deployment" if target_market == "primary" else "primary"
@@ -839,6 +842,7 @@ def _plan_market_action(
         elif current_flag == target_market:
             plan["action"] = "remove"
             plan["new_flag"] = None
+            plan["remove_flag"] = current_flag
             plan["reason"] = f"Remove — only on '{current_flag}'"
         else:
             plan["action"] = "skip"
@@ -1039,6 +1043,8 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
     Groups every write by market DB alias so each replica is opened once,
     written inside one transaction per phase via :class:`ReplicaUnitOfWork`,
     and pushed once at exit (skipping any alias whose transaction rolled back).
+    Each step runs in a SAVEPOINT: a step that fails with a non-DB error rolls
+    back alone and the rest of its market's transaction still commits.
     """
     configured_aliases = _configured_market_db_aliases()
     if not configured_aliases:
@@ -1084,7 +1090,11 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
                 )
 
             elif action == "remove":
-                buckets[canonical_db_alias].append(("remove_row", p, None))
+                # The row lives in every DB its flag covers, and in the DB the
+                # lookup found it in, which is not always the selected market's.
+                found_in = p.get("db_alias", canonical_db_alias)
+                for alias in _flag_to_aliases(p["remove_flag"]) | {found_in}:
+                    buckets[alias].append(("remove_row", p, None))
                 deleted_fit_ids.add(fit_id)
                 counters["deleted"] += 1
                 console.print(
@@ -1118,12 +1128,13 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
                         for fit_id_w in watchlist_needs_by_alias.get(alias, ()):
                             current_fit_id = fit_id_w
                             try:
-                                _prepare_watchlist_for_fit(
-                                    plan_by_fit[fit_id_w],
-                                    alias,
-                                    conn=conn,
-                                    fittings_conn=fconn,
-                                )
+                                with savepoint(conn):
+                                    _prepare_watchlist_for_fit(
+                                        plan_by_fit[fit_id_w],
+                                        alias,
+                                        conn=conn,
+                                        fittings_conn=fconn,
+                                    )
                             except _DB_ERRORS:
                                 raise
                             except Exception as e:
@@ -1135,11 +1146,13 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
                                     fit_id_w,
                                     alias,
                                 )
+                                counters["step_failures"] += 1
 
                         for step_type, p, arg in steps:
                             current_fit_id = p["fit_id"]
                             try:
-                                did_work = _apply_step(conn, step_type, p, arg, alias=alias)
+                                with savepoint(conn):
+                                    did_work = _apply_step(conn, step_type, p, arg, alias=alias)
                             except _DB_ERRORS:
                                 raise
                             except Exception as step_err:

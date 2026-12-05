@@ -128,29 +128,3 @@ def fix_null_doctrine_stats_timestamps(
     null_timestamp["timestamp"] = timestamp
     doctrine_stats = doctrine_stats[doctrine_stats.timestamp.notnull()]
     return pd.concat([doctrine_stats, null_timestamp], ignore_index=True)
-
-
-def restore_watchlist_from_csv(csv_file: str = "data/watchlist_updated.csv") -> None:
-    cols = ["type_id", "type_name", "group_id", "group_name", "category_id", "category_name"]
-    df = pd.read_csv(csv_file)[cols]
-    df["type_id"] = df["type_id"].astype(int)
-    df["group_id"] = df["group_id"].astype(int)
-    df["category_id"] = df["category_id"].astype(int)
-    rows = df.to_dict(orient="records")
-
-    if not rows:
-        raise ValueError(
-            f"refusing to restore watchlist from empty CSV {csv_file}: "
-            "would DELETE all rows and insert nothing"
-        )
-
-    db = DatabaseConfig("wcmkt")
-    engine = db.engine
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("DELETE FROM watchlist"))
-            for i in range(0, len(rows), 500):
-                conn.execute(sqlite_insert(Watchlist).values(rows[i : i + 500]))
-    finally:
-        engine.dispose()
-    logger.info(f"Restored watchlist from {csv_file} to {db.alias}: {len(df)} items")

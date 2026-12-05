@@ -130,24 +130,6 @@ def test_update_watchlist_data_preserves_pk(base_engine, watchlist_csv, monkeypa
     assert [r.type_id for r in rows] == [1, 2]
 
 
-def test_restore_watchlist_from_csv_preserves_pk(
-    base_engine, watchlist_csv, monkeypatch
-):
-    fake = _FakeDB(base_engine)
-    monkeypatch.setattr(
-        "mkts_backend.utils.db_utils.DatabaseConfig",
-        lambda *a, **kw: fake,
-    )
-    from mkts_backend.utils.db_utils import restore_watchlist_from_csv
-
-    restore_watchlist_from_csv(csv_file=str(watchlist_csv))
-
-    assert_table_matches_model(base_engine, Watchlist)
-    with base_engine.connect() as conn:
-        rows = conn.execute(text("SELECT type_id FROM watchlist ORDER BY type_id")).fetchall()
-    assert [r.type_id for r in rows] == [1, 2]
-
-
 # ---- 4) Watchlist writers refuse empty input (no DELETE-then-nothing) -------
 
 
@@ -166,29 +148,6 @@ def test_update_watchlist_data_refuses_empty_csv(
 
     with pytest.raises(ValueError, match="empty CSV"):
         update_watchlist_data(esi=None, watchlist_csv=str(empty_watchlist_csv))
-
-    with base_engine.connect() as conn:
-        count = conn.execute(text("SELECT COUNT(*) FROM watchlist")).scalar()
-    assert count == 1, "watchlist must be untouched after refusal"
-
-
-def test_restore_watchlist_from_csv_refuses_empty_csv(
-    base_engine, empty_watchlist_csv, monkeypatch
-):
-    """An empty CSV must NOT silently DELETE the watchlist."""
-    fake = _FakeDB(base_engine)
-    monkeypatch.setattr(
-        "mkts_backend.utils.db_utils.DatabaseConfig",
-        lambda *a, **kw: fake,
-    )
-    with base_engine.begin() as conn:
-        conn.execute(text(
-            "INSERT INTO watchlist (type_id, type_name, group_id, group_name, category_id, category_name) VALUES (1, 'orig', 10, 'g', 100, 'c')"
-        ))
-    from mkts_backend.utils.db_utils import restore_watchlist_from_csv
-
-    with pytest.raises(ValueError, match="empty CSV"):
-        restore_watchlist_from_csv(csv_file=str(empty_watchlist_csv))
 
     with base_engine.connect() as conn:
         count = conn.execute(text("SELECT COUNT(*) FROM watchlist")).scalar()

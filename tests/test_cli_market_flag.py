@@ -7,7 +7,7 @@ at the ``parse_market_args`` / ``resolve_market_alias`` level, with routing
 tested via subcommand dispatch.
 """
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 
 class TestParseMarketArgs:

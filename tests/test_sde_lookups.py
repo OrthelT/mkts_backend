@@ -7,7 +7,7 @@ Covers:
 """
 import pytest
 import pandas as pd
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from sqlalchemy import create_engine
 
 

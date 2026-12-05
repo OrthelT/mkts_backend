@@ -1,2 +1,2 @@
-from .get_type_info import TypeInfo
+from .get_type_info import TypeInfo as TypeInfo
 

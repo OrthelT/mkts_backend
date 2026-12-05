@@ -7,7 +7,6 @@ import pytest
 
 from mkts_backend.config.settings_service import (
     SettingsService,
-    _load_settings,
     clear_cache,
     get_all_characters,
     get_all_market_contexts,

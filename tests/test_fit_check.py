@@ -5,8 +5,6 @@ Integration tests for the fit-check CLI command.
 import pytest
 from unittest.mock import MagicMock, patch
 import sqlite3
-import tempfile
-import os
 from pathlib import Path
 
 
@@ -139,7 +137,7 @@ class TestFitCheckMarketData:
             assert result is not None
             assert result["type_id"] == 99999
             assert result["total_volume_remain"] == 225  # 100 + 50 + 75
-            assert result["is_fallback"] == True
+            assert result["is_fallback"]
 
     def test_get_fallback_data_no_orders(self, temp_market_db):
         """Test fallback returns None when no orders exist."""
@@ -236,14 +234,14 @@ Large Shield Extender II
                 market_alias="primary"
             )
 
-            assert result == False
+            assert not result
 
     def test_fit_check_command_no_input(self):
         """Test fit-check with neither file, paste, nor fit_id."""
         from mkts_backend.cli_tools.fit_check import fit_check_command
 
         result = fit_check_command(file_path=None, eft_text=None, fit_id=None)
-        assert result == False
+        assert not result
 
     def test_fit_check_command_invalid_market(self, temp_fit_file):
         """Test fit-check with invalid market alias."""
@@ -258,7 +256,7 @@ Large Shield Extender II
                 market_alias="invalid_market"
             )
 
-            assert result == False
+            assert not result
 
 
 class TestGetFitMarketStatus:
@@ -611,12 +609,12 @@ class TestFitCheckByFitId:
             # Check ship entry
             ship_entry = next(e for e in result if e["type_id"] == 33157)
             assert ship_entry["fits"] == 50.0
-            assert ship_entry["is_ship"] == True
+            assert ship_entry["is_ship"]
             assert ship_entry["market_stock"] == 50
             # Check module entry
             module_entry = next(e for e in result if e["type_id"] == 2048)
             assert module_entry["fits"] == 100.0
-            assert module_entry["is_ship"] == False
+            assert not module_entry["is_ship"]
 
     def test_get_doctrines_market_data_not_found(self, temp_doctrine_db):
         """Test fetching market data for non-existent fit_id returns empty list."""
@@ -659,7 +657,7 @@ class TestFitCheckByFitId:
                         market_alias="primary"
                     )
 
-                    assert result == True
+                    assert result
 
     def test_fit_check_command_with_invalid_fit_id(self, temp_doctrine_db):
         """Test fit-check command with non-existent fit_id."""
@@ -683,4 +681,4 @@ class TestFitCheckByFitId:
                     market_alias="primary"
                 )
 
-                assert result == False
+                assert not result

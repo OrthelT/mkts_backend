@@ -178,6 +178,10 @@ class SettingsService:
     def gsheets_enabled(self) -> bool:
         return bool(self.settings.get("google_sheets", {}).get("enabled", False))
 
+    @property
+    def gsheets_deployment_enabled(self) -> bool:
+        return bool(self.settings.get("google_sheets", {}).get("deployment_enabled", False))
+
     # ---- [buildcost] ----
 
     @property

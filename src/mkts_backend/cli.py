@@ -351,6 +351,28 @@ def process_jita_prices(
     return any_success
 
 
+def update_google_sheets(market_ctx: MarketContext) -> None:
+    """Write this market's Google Sheets, when settings.toml enables them."""
+    settings = SettingsService()
+    sheets_on = settings.gsheets_enabled and settings.environment != "development"
+
+    if sheets_on and market_ctx.alias == "primary":
+        logger.info(
+            "Google Sheets are enabled in settings.toml. Updating Google Sheets"
+        )
+        google_sheets_update_workflow(market_ctx=market_ctx)
+    elif sheets_on and market_ctx.alias == "deployment" and settings.gsheets_deployment_enabled:
+        from mkts_backend.cli_tools.fit_check_module import update_stock_sheets
+
+        logger.info("Updating deployment stock Google Sheets")
+        if not update_stock_sheets(market_ctx):
+            logger.error("Failed to update deployment stock Google Sheets")
+    else:
+        logger.info(
+            "Google Sheets are disabled in settings.toml. Skipping Google Sheets update"
+        )
+
+
 def _run_market_pipeline(
     market_ctx: MarketContext,
     history: bool = False,
@@ -428,22 +450,7 @@ def _run_market_pipeline(
     logger.info(f"Market update complete for {market_ctx.alias}; pushing local changes")
     db.push()
 
-    env = SettingsService().environment
-
-    # Update Google Sheets if enabled and primary market
-    if (
-        SettingsService().gsheets_enabled
-        and market_ctx.alias == "primary"
-        and env != "development"
-    ):
-        logger.info(
-            "Google Sheets are enabled in settings.toml. Updating Google Sheets"
-        )
-        google_sheets_update_workflow(market_ctx=market_ctx)
-    else:
-        logger.info(
-            "Google Sheets are disabled in settings.toml. Skipping Google Sheets update"
-        )
+    update_google_sheets(market_ctx)
 
 
 def run_market_update(history: bool = False, market_alias: str = "all") -> bool:

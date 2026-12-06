@@ -184,6 +184,12 @@ The market run initializes shared replicas, pulls market replicas before its
 first writes, refreshes Jita prices, then fetches orders, optionally history,
 calculates statistics and doctrine availability, exports configured Sheets, and
 pushes market writes. Jita fetching is independent of `--history`.
+After the push, `update_google_sheets()` (`cli.py`) writes the primary market's
+Sheets and, when `[google_sheets] deployment_enabled` is also on, the deployment
+`low_stock` worksheet (`module --list-all` rows plus `in_market`) and the
+`details` worksheet (every targeted item with target, `in_market`,
+`stock_level` = `in_market - target`, and `stock_pct`), both via `update_stock_sheets()` in `fit_check_module.py`. `[google_sheets] enabled`
+gates both; development runs write neither.
 
 Market databases contain `marketorders`, `market_history`, `marketstats`,
 `doctrines`, `watchlist`, `jita_prices`, `updatelog`, and reference tables such as

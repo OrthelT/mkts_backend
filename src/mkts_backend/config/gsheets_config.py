@@ -280,7 +280,12 @@ class GoogleSheetConfig:
             logger.info(f"Data shape: {data.shape}")
             logger.info(f"Data columns: {list(data.columns)}")
 
-            values = data.values.tolist()
+            # USER_ENTERED reads a leading ' as a text marker and drops it, so
+            # "'Arbalest' Heavy Missile Launcher" would lose its first quote.
+            values = [
+                [f"'{v}" if isinstance(v, str) and v.startswith("'") else v for v in row]
+                for row in data.values.tolist()
+            ]
 
             # Data writes start at row 2. Fill only blank header cells in row 1,
             # so hand-edited labels are left alone and new columns get a label.

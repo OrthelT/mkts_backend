@@ -111,13 +111,13 @@ def _query_module_usage(
 
     return results
 
-def _query_low_stock_modules(market_ctx: MarketContext) -> List[Dict]:
-    """Return modules whose market stock is below at least one fit's target.
+def _query_module_stock(market_ctx: MarketContext) -> List[Dict]:
+    """Return every targeted doctrine item with its target, stock, and shortfall.
 
-    The shortfall is the largest single-fit deficit,
-    ``MAX(ship_target * fit_qty) - total_stock``, not the combined need of all
-    fits. Targets come from ``ship_targets`` and stock includes equivalent
-    modules, matching ``fitcheck needed``.
+    ``target`` is the largest single-fit requirement,
+    ``MAX(ship_target * fit_qty)``, not the combined need of all fits.
+    ``in_market`` includes equivalent modules, matching ``fitcheck needed``.
+    ``needed`` is ``target - in_market``, floored at 0.
     """
     # Lazy import — see fit_check_needed._query_needed_data.
     from mkts_backend.cli_tools.fit_check import get_equiv_stock
@@ -129,12 +129,11 @@ def _query_low_stock_modules(market_ctx: MarketContext) -> List[Dict]:
                 d.type_id,
                 d.type_name,
                 MAX(d.category_id) AS category_id,
-                MAX(t.ship_target * d.fit_qty) AS required,
+                MAX(t.ship_target * d.fit_qty) AS target,
                 MAX(d.total_stock) AS total_stock
             FROM doctrines AS d
             JOIN ship_targets AS t ON d.fit_id = t.fit_id
             GROUP BY d.type_id, d.type_name
-            HAVING MAX(t.ship_target * d.fit_qty) > COALESCE(MAX(d.total_stock), 0)
         """)).fetchall()
 
     equiv_stock = get_equiv_stock([row.type_id for row in rows], market_ctx)
@@ -144,16 +143,21 @@ def _query_low_stock_modules(market_ctx: MarketContext) -> List[Dict]:
         stock = (row.total_stock or 0) + sum(
             e["stock"] for e in equiv_stock.get(row.type_id, [])
         )
-        needed = int(row.required - stock)
-        if needed > 0:
-            results.append({
-                "type_id": row.type_id,
-                "type_name": row.type_name,
-                "category_id": row.category_id,
-                "needed": needed,
-            })
+        results.append({
+            "type_id": row.type_id,
+            "type_name": row.type_name,
+            "category_id": row.category_id,
+            "target": int(row.target),
+            "in_market": int(stock),
+            "needed": max(int(row.target - stock), 0),
+        })
 
     return sorted(results, key=lambda r: r["type_name"])
+
+
+def _query_low_stock_modules(market_ctx: MarketContext) -> List[Dict]:
+    """Return the items from ``_query_module_stock`` that are below target."""
+    return [item for item in _query_module_stock(market_ctx) if item["needed"] > 0]
 
 
 LIST_ALL_OUTPUTS = ("multibuy", "markdown", "csv")
@@ -220,6 +224,63 @@ def write_low_stock_csv(file_path: str, items: List[Dict]) -> str:
                 item["needed"],
             ])
     return str(path.absolute())
+
+
+def update_stock_sheets(market_ctx: MarketContext) -> bool:
+    """Write *market_ctx*'s ``low_stock`` and ``all`` worksheets.
+
+    ``low_stock`` holds the ``module --list-all`` items; ``all`` holds every
+    targeted item, including those at or above target, with ``stock_level``
+    (``in_market - target``; negative means short) and ``stock_pct``
+    (``in_market / target``). Returns False if either write fails.
+    """
+    # Lazy imports keep gspread/pandas out of the fitcheck CLI's import path.
+    from datetime import datetime, timezone
+
+    import pandas as pd
+
+    from mkts_backend.config.gsheets_config import GoogleSheetConfig
+
+    items = _query_module_stock(market_ctx)
+    df = pd.DataFrame(
+        [
+            {
+                "type_id": item["type_id"],
+                "type_name": item["type_name"],
+                "category": _category_heading(item["category_id"]),
+                "target": item["target"],
+                "in_market": item["in_market"],
+                "needed": item["needed"],
+                "stock_level": item["in_market"] - item["target"],
+                # Text like "85%" is parsed by Sheets (USER_ENTERED) as a percent.
+                "stock_pct": (
+                    f"{item['in_market'] / item['target']:.0%}" if item["target"] else ""
+                ),
+            }
+            for item in items
+        ],
+        columns=["type_id", "type_name", "category", "target", "in_market",
+                 "needed", "stock_level", "stock_pct"],
+    )
+    df["last_update"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    # Category in markdown-export order (Ship, Module, Charge, Other), then name.
+    category_order = [*CATEGORY_HEADINGS.values(), "Other"]
+    df = df.sort_values(
+        ["category", "type_name"],
+        key=lambda col: (
+            col.map(category_order.index) if col.name == "category" else col.str.lower()
+        ),
+        kind="stable",
+    )
+
+    low_stock = df.loc[df["needed"] > 0, ["type_id", "type_name", "category",
+                                          "needed", "in_market", "last_update"]]
+    df = df.drop(columns="needed")  # stock_level carries the shortfall as a negative
+    worksheets = market_ctx.gsheets_worksheets
+    sheets = GoogleSheetConfig(market_context=market_ctx)
+    low_ok = sheets.update_sheet(low_stock, sheet_name=worksheets.get("low_stock", "low_stock"))
+    all_ok = sheets.update_sheet(df, sheet_name=worksheets.get("all", "all"))
+    return low_ok and all_ok
 
 
 def _print_low_stock_multibuy(title: str, items: List[Dict], multi: bool) -> None:

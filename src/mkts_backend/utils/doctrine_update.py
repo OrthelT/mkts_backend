@@ -115,6 +115,14 @@ class DoctrineFit:
         )
 
 
+def normalize_market_flag(flag: str | None) -> str | None:
+    """Return the stored form of ``flag``: ``all`` is written as ``both``.
+
+    The frontend reads only ``primary``, ``deployment``, and ``both``.
+    """
+    return "both" if flag == "all" else flag
+
+
 def upsert_doctrine_fits(
     conn,
     doctrine_fit: DoctrineFit,
@@ -126,7 +134,7 @@ def upsert_doctrine_fits(
     When ``market_flag`` is ``None``, existing rows preserve their stored
     ``market_flag`` and newly inserted rows default to ``"primary"``.
     """
-    normalized_flag = "both" if market_flag == "all" else market_flag
+    normalized_flag = normalize_market_flag(market_flag)
 
     existing = conn.execute(
         text("SELECT id FROM doctrine_fits WHERE fit_id = :fit_id AND doctrine_id = :doctrine_id"),
@@ -199,8 +207,7 @@ def update_fit_market_flag(
         raise ValueError(
             f"Invalid market_flag: {market_flag}. Must be 'primary', 'deployment', or 'all'"
         )
-    if market_flag == "all":
-        market_flag = "both"  # canonical stored value (no DB migration)
+    market_flag = normalize_market_flag(market_flag)
 
     if doctrine_id is not None:
         result = conn.execute(

@@ -35,6 +35,7 @@ from mkts_backend.utils.doctrine_update import (
     DoctrineFit,
     ensure_friendly_name_column,
     get_fit_target,
+    normalize_market_flag,
     populate_friendly_names_from_json,
     refresh_doctrines_for_fit,
     remove_all_doctrine_fits_for_fit,
@@ -817,9 +818,10 @@ def _plan_market_action(
 ) -> dict:
     """Compute the planned action for a single ``doctrine_fits`` row."""
     current_flag = row["market_flag"]
-    plan = {**row}
+    plan = {**row, "mode": mode}
 
     if mode == "assign":
+        target_market = normalize_market_flag(target_market)
         if current_flag == target_market:
             plan["action"] = "skip"
             plan["new_flag"] = current_flag
@@ -1111,7 +1113,11 @@ def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
                     f"({p.get('doctrine_name', '?')})"
                 )
 
-            else:  # skip / heal
+            elif p.get("mode") == "unassign":
+                # The fit is not on the unassigned market: nothing to write.
+                counters["skipped"] += 1
+
+            else:  # assign skip: heal missing rows in the markets it already has
                 heal_worked[id(p)] = False
                 for alias in _flag_to_aliases(p["new_flag"]):
                     buckets[alias].append(("heal_if_needed", p, p["new_flag"]))
@@ -2119,7 +2125,7 @@ def update_target_command(
     if not target_aliases:
         target_aliases = [db_alias]
 
-    stored_flag = "both" if market_flag == "all" else market_flag
+    stored_flag = normalize_market_flag(market_flag)
     ok = True
 
     with _uow() as uow:

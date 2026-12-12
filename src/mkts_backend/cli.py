@@ -34,6 +34,7 @@ from mkts_backend.config.settings_service import SettingsService
 from mkts_backend.cli_tools.args_parser import parse_args
 from mkts_backend.config.gsheets_config import GoogleSheetConfig
 from mkts_backend.config.market_context import MarketContext
+from mkts_backend.utils.doctrine_update import sync_doctrine_names
 
 # Check if terminal output (progress prints) should be suppressed.
 QUIET = os.environ.get("MKTS_QUIET", "0") == "1"
@@ -203,6 +204,24 @@ def process_doctrine_stats(market_ctx: Optional[MarketContext] = None) -> bool:
         return True
     else:
         logger.error("Failed to update doctrines")
+        return False
+
+
+def process_doctrine_names(market_ctx: MarketContext) -> bool:
+    """Refresh the doctrine names stored in this market from ``fittings_doctrine``.
+
+    A failure leaves the stored names as they were and must not stop the run:
+    the market data collected so far still has to be pushed.
+    """
+    try:
+        with (
+            DatabaseConfig("fittings").engine.connect() as fittings_conn,
+            DatabaseConfig(market_context=market_ctx).engine.begin() as conn,
+        ):
+            sync_doctrine_names(conn, fittings_conn)
+        return True
+    except Exception:
+        logger.exception(f"Failed to sync doctrine names for {market_ctx.alias}")
         return False
 
 
@@ -446,6 +465,8 @@ def _run_market_pipeline(
     else:
         logger.error("Failed to update doctrines")
         exit()
+
+    process_doctrine_names(market_ctx)
 
     logger.info(f"Market update complete for {market_ctx.alias}; pushing local changes")
     db.push()

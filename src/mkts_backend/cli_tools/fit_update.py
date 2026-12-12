@@ -14,6 +14,7 @@ import os
 import tempfile
 from collections import defaultdict
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from rich import box
@@ -45,6 +46,7 @@ from mkts_backend.utils.doctrine_update import (
     remove_doctrines_for_fit,
     remove_ship_target,
     set_lead_ship,
+    sync_doctrine_names,
     update_doctrine_friendly_name,
     update_fit_market_flag,
     upsert_doctrine_fits,
@@ -520,7 +522,7 @@ def interactive_add_fit(
                     with uow.tx(alias) as conn:
                         update_fit_market_flag(conn, fit_id, market_flag, db_label=alias)
                         for did in doctrine_ids:
-                            d_name = doctrine_name_map.get(did, "")
+                            d_name = doctrine_name_map[did]
                             inserted = upsert_lead_ship(
                                 conn,
                                 doctrine_id=did,
@@ -2213,6 +2215,53 @@ def update_friendly_name_command(
         return False
 
     return failures == 0 and uow.ok
+
+
+def rename_doctrine_command(doctrine_id: int, name: str) -> bool:
+    """Rename a doctrine in ``fittings_doctrine`` and copy the name to every configured market."""
+    name = name.strip()
+    if not name:
+        console.print("[red]Doctrine name cannot be blank[/red]")
+        return False
+
+    with _uow() as uow:
+        with uow.tx("fittings", auto_touch=False) as fconn:
+            old_name = fconn.execute(
+                text("SELECT name FROM fittings_doctrine WHERE id = :id"), {"id": doctrine_id}
+            ).scalar()
+            if old_name not in (None, name):
+                fconn.execute(
+                    text(
+                        "UPDATE fittings_doctrine SET name = :name, last_updated = :now "
+                        "WHERE id = :id"
+                    ),
+                    {
+                        "id": doctrine_id,
+                        "name": name,
+                        "now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    },
+                )
+        if old_name is None:
+            console.print(f"[red]Doctrine {doctrine_id} not found in fittings_doctrine[/red]")
+            return False
+        if old_name != name:
+            uow.mark_touched("fittings")
+        console.print(
+            f"[green]Doctrine {doctrine_id}: '{escape(old_name)}' -> '{escape(name)}' (fittings)[/green]"
+        )
+
+        for alias in sorted(set(_configured_market_db_aliases())):
+            try:
+                with uow.read("fittings") as fconn, uow.tx(alias, auto_touch=False) as conn:
+                    changed = sync_doctrine_names(conn, fconn)
+                if changed:
+                    uow.mark_touched(alias)
+                console.print(f"[green]Updated {changed} doctrine name rows ({alias})[/green]")
+            except Exception as exc:
+                console.print(f"[red]Failed to update doctrine names on {alias}: {exc}[/red]")
+                logger.exception("Error in rename_doctrine_command for %s", alias)
+
+    return uow.ok
 
 
 def populate_friendly_names_command(

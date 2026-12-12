@@ -188,6 +188,16 @@ class TestValidation:
         fit.assert_not_called()
         doctrine.assert_not_called()
 
+    def test_rename_doctrine_needs_an_id_and_a_name(self):
+        with patch.object(fit_update, "rename_doctrine_command", return_value=True) as spy:
+            for extra in ([], ["--doctrine-id=21"], ["--name=Hurricane"]):
+                assert handle_fit_manager(["rename-doctrine", *extra], "primary") is False
+            spy.assert_not_called()
+            assert handle_fit_manager(
+                ["rename-doctrine", "--doctrine-id=21", "--name=Hurricane"], "primary"
+            ) is True
+        spy.assert_called_once_with(21, "Hurricane")
+
     def test_market_less_subcommand_never_prompts_for_a_market(self):
         with patch("sys.stdin.isatty", return_value=True), \
              patch.object(fit_manager, "resolve_market_alias_interactive") as prompt, \

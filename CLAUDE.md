@@ -186,6 +186,15 @@ The market run initializes shared replicas, pulls market replicas before its
 first writes, refreshes Jita prices, then fetches orders, optionally history,
 calculates statistics and doctrine availability, exports configured Sheets, and
 pushes market writes. Jita fetching is independent of `--history`.
+`fittings_doctrine.name` is the one doctrine name. `doctrine_fits` and
+`lead_ships` store a copy on every row; `process_doctrine_names()` (`cli.py`)
+calls `sync_doctrine_names()` (`utils/doctrine_update.py`) for each market
+before the push, so a rename in fittings reaches the market tables on the next
+run. A doctrine with no `fittings_doctrine` row keeps its stored name. A failed
+name sync is logged and does not stop the run. `fit-manager rename-doctrine`
+is the only CLI path that changes an existing `fittings_doctrine.name`; it then
+runs the same sync on every configured market. Change a name there, never in
+a market table.
 After the push, `update_google_sheets()` (`cli.py`) writes the primary market's
 Sheets and, when `[google_sheets] deployment_enabled` is also on, the deployment
 `low_stock` worksheet (`module --list-all` rows plus `in_market`) and the

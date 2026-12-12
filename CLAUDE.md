@@ -153,7 +153,9 @@ identical default-market/help handling.
   `doctrine-remove-fit`. `doctrine-add-fit` always prompts for the doctrine and
   rejects `--doctrine-id`; do not promise unattended use.
 - Assignment uses `_flag_to_aliases`: `primary` includes market3, `deployment`
-  is separate, and `all` includes every configured market. Saved target updates
+  is separate, and `all` includes every configured market. `all` is stored as
+  `market_flag='both'` (`normalize_market_flag`), the only form the frontend
+  reads. An unassign skip writes nothing. Saved target updates
   share that mapping. Assignment/unassignment validators still restrict choices
   to primary/deployment/all; an arbitrary new configured market is not fully
   supported by that assignment model. `assign-market` replaces membership.

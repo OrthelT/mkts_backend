@@ -561,6 +561,42 @@ def update_doctrine_friendly_name(
     return False
 
 
+def sync_doctrine_names(conn, fittings_conn) -> int:
+    """Copy ``fittings_doctrine.name`` into ``doctrine_fits`` and ``lead_ships``.
+
+    Both market tables store the doctrine name on every row, and a row's copy
+    is written only when that row is. Updates each row whose copy differs from
+    the trimmed fittings name and returns the number of rows changed. A
+    doctrine missing from ``fittings_doctrine`` keeps its stored name.
+    """
+    names = {
+        doctrine_id: name.strip()
+        for doctrine_id, name in fittings_conn.execute(
+            text("SELECT id, name FROM fittings_doctrine")
+        )
+    }
+    changed = 0
+    for table in ("doctrine_fits", "lead_ships"):
+        stored = conn.execute(
+            text(f"SELECT DISTINCT doctrine_id, doctrine_name FROM {table}")
+        ).fetchall()
+        unknown = sorted({d for d, _ in stored if d not in names})
+        if unknown:
+            logger.warning(f"{table}: doctrine_id {unknown} not in fittings_doctrine; names kept")
+        for doctrine_id in sorted({d for d, n in stored if d in names and n != names[d]}):
+            # UPDATE in place: delete+insert churns primary keys and breaks push().
+            changed += conn.execute(
+                text(
+                    f"UPDATE {table} SET doctrine_name = :name WHERE doctrine_id = :doctrine_id "
+                    "AND (doctrine_name IS NULL OR doctrine_name <> :name)"
+                ),
+                {"doctrine_id": doctrine_id, "name": names[doctrine_id]},
+            ).rowcount
+    if changed:
+        logger.info(f"Synced doctrine names from fittings_doctrine ({changed} rows)")
+    return changed
+
+
 def populate_friendly_names_from_json(conn, json_path: str) -> int:
     """Bulk-update ``friendly_name`` from a JSON file keyed by ``(fit_id, doctrine_id)``."""
     with open(json_path, "r", encoding="utf-8") as f:

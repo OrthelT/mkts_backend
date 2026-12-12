@@ -169,6 +169,7 @@ with an error, so a typo cannot be silently ignored.
 | `remove` | Stop tracking a fit in a market | Selected market; `all` for every market |
 | `list-fits` | List the fits tracked in a market | Reads one market |
 | `create-doctrine` | Create a new doctrine | None (shared fittings database) |
+| `rename-doctrine` | Change a doctrine's name | Shared fittings database and every market |
 | `list-doctrines` | List the doctrines assigned to a market | Reads one market |
 | `doctrine-add-fit` | Link existing fits to a doctrine | Selected market; `all` for every market |
 | `doctrine-remove-fit` | Unlink fits from a doctrine | One market |
@@ -180,8 +181,9 @@ with an error, so a typo cannot be silently ignored.
 | `populate-friendly-names` | Set display names in bulk from a JSON file | Every market |
 
 Subcommands that take a market ask which one to use when you leave out
-`--market` in a terminal. `update`, `create-doctrine`, `update-friendly-name`,
-and `populate-friendly-names` take no market option and reject one.
+`--market` in a terminal. `update`, `create-doctrine`, `rename-doctrine`,
+`update-friendly-name`, and `populate-friendly-names` take no market option
+and reject one.
 
 ### Adding and updating fits
 
@@ -222,6 +224,7 @@ lists. `update` fails for a fit that no market tracks; use `add` for that.
 
 ```bash
 uv run mkts-backend fit-manager create-doctrine
+uv run mkts-backend fit-manager rename-doctrine --doctrine-id=21 --name="WC Hurricanes"
 uv run mkts-backend fit-manager doctrine-add-fit --fit-id=313,314,315 --market=primary
 uv run mkts-backend fit-manager doctrine-remove-fit --doctrine-id=21 --fit-id=313 --market=primary
 ```
@@ -230,6 +233,11 @@ uv run mkts-backend fit-manager doctrine-remove-fit --doctrine-id=21 --fit-id=31
 existing targets and skips the target prompts. `doctrine-remove-fit` unlinks a
 fit from one doctrine and keeps the fit. If no other doctrine in that market
 uses the fit, its market data and target are removed too.
+
+The fittings database holds each doctrine's name, and every market stores a
+copy. Use `rename-doctrine` to change a name: it updates the fittings database
+and the copy in every market. A name changed any other way in a market is
+replaced by the fittings name on the next market update.
 
 ### Targets and labels
 

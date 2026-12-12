@@ -293,6 +293,14 @@ def _run_create_doctrine(inv: Invocation) -> bool:
     return fit_update.create_doctrine_command()
 
 
+def _run_rename_doctrine(inv: Invocation) -> bool:
+    doctrine_id = inv.args.get_int("doctrine-id")
+    name = inv.args.get_string("name")
+    if doctrine_id is None or not name:
+        return _fail("rename-doctrine requires --doctrine-id=<id> and --name=<name>")
+    return fit_update.rename_doctrine_command(doctrine_id, name)
+
+
 def _run_doctrine_add_fit(inv: Invocation) -> bool:
     return fit_update.doctrine_add_fit_command(
         fit_ids=_fit_ids(inv),
@@ -579,6 +587,32 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
         ),
         examples=(("Create a doctrine", "create-doctrine"),),
         run=_run_create_doctrine,
+    ),
+    Subcommand(
+        name="rename-doctrine",
+        group=_GROUP_DOCTRINES,
+        summary="Change a doctrine's name",
+        usage=("--doctrine-id=<id> --name=<name>",),
+        options=(
+            ("--doctrine-id=<id>", "Doctrine to rename. Required."),
+            ("--name=<name>", "New name. Quote a name that has spaces."),
+        ),
+        scope=(
+            "Writes the shared fittings database and every configured "
+            "market. It takes no market option."
+        ),
+        notes=(
+            "The fittings database holds the doctrine name; each market\n"
+            "stores a copy. This command changes the name in fittings, then\n"
+            "copies every fittings doctrine name into each market, so it\n"
+            "also corrects any other market copy that differs. The market\n"
+            "update repeats that copy on every run."
+        ),
+        examples=(
+            ("Rename doctrine 21",
+             'rename-doctrine --doctrine-id=21 --name=Hurricanes'),
+        ),
+        run=_run_rename_doctrine,
     ),
     Subcommand(
         name="list-doctrines",

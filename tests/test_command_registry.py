@@ -79,6 +79,8 @@ class TestGlobalRegistry:
         reg = get_registry()
         assert reg.resolve("fc") is not None
         assert reg.resolve("fc").name == "fit-check"
+        assert reg.resolve("fm") is not None
+        assert reg.resolve("fm").name == "fit-manager"
         assert reg.resolve("lf") is not None
         assert reg.resolve("lf").name == "list-fits"
         assert reg.resolve("add-watchlist") is not None

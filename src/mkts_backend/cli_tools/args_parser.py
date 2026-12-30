@@ -19,6 +19,7 @@ _SUBCOMMANDS_WITH_HELP = {
     "esi-auth",
     "fit-check",
     "fit-manager",
+    "fm",
     "update-builder-costs",
     "build-watchlist",
 }

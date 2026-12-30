@@ -189,6 +189,7 @@ def _register_all(reg: CommandRegistry) -> None:
     reg.register(
         "fit-manager",
         _handle_fit_manager,
+        aliases=["fm"],
         description="Manage fits, doctrines, targets, and market assignment",
     )
 

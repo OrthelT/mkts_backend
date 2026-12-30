@@ -151,7 +151,8 @@ those characters; see [setup](setup.md#eve-authorization).
 
 `fit-manager` is the one command for adding, changing, and removing fits and
 doctrines. It changes shared fitting/market data and uploads each change to
-Turso. Download current data with `sync` before editing.
+Turso. Download current data with `sync` before editing. `fm` is a short alias:
+`mkts-backend fm update` is the same as `mkts-backend fit-manager update`.
 
 ```bash
 uv run mkts-backend fit-manager --help                # list the subcommands

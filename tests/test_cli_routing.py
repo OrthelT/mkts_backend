@@ -140,6 +140,15 @@ class TestArgsParserRouting:
         assert exc_info.value.code == 0
         mock_run.assert_called_once_with()
 
+    def test_fm_alias_help_reaches_fit_manager_help(self, capsys):
+        from mkts_backend.cli_tools.args_parser import parse_args
+        from mkts_backend.cli_tools.fit_manager import format_overview_help
+
+        with pytest.raises(SystemExit) as exc_info:
+            parse_args(["fm", "--help"])
+        assert exc_info.value.code == 0
+        assert format_overview_help() in capsys.readouterr().out
+
     def test_update_builder_costs_help_reaches_subcommand_help(self, capsys):
         from mkts_backend.cli_tools.args_parser import parse_args
 

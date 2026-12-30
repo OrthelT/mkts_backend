@@ -18,7 +18,6 @@ from mkts_backend.cli_tools.command_registry import (
     removed_command_message,
 )
 from mkts_backend.cli_tools.fit_manager import (
-    MARKETS_ASSIGNMENT,
     PROG,
     SUBCOMMANDS,
     format_overview_help,
@@ -178,15 +177,28 @@ class TestValidation:
         ) is False
         assert "--fit-id must be an integer" in capsys.readouterr().out
 
-    def test_assign_market_needs_exactly_one_target(self):
-        with patch.object(fit_update, "assign_market_command") as fit, \
-             patch.object(fit_update, "assign_doctrine_market") as doctrine:
+    @pytest.mark.parametrize("mode", ["assign", "unassign"])
+    def test_market_assignment_needs_exactly_one_target(self, mode):
+        with patch.object(fit_update, "change_market_assignment", return_value=True) as spy:
             for extra in ([], ["--fit-id=1", "--doctrine-id=2"]):
                 assert handle_fit_manager(
-                    ["assign-market", "--market=primary", *extra], "primary"
+                    [f"{mode}-market", "--market=primary", *extra], "primary"
                 ) is False
-        fit.assert_not_called()
-        doctrine.assert_not_called()
+            spy.assert_not_called()
+            assert handle_fit_manager(
+                [f"{mode}-market", "--market=market3", "--doctrine-id=2"], "market3"
+            ) is True
+        spy.assert_called_once_with(mode, "market3", fit_id=None, doctrine_id=2)
+
+    def test_set_doctrine_owner_needs_an_id_and_an_owner(self):
+        with patch.object(fit_update, "set_doctrine_owner_command", return_value=True) as spy:
+            for extra in ([], ["--doctrine-id=21"], ["--owner=TEST"]):
+                assert handle_fit_manager(["set-doctrine-owner", *extra], "primary") is False
+            spy.assert_not_called()
+            assert handle_fit_manager(
+                ["set-doctrine-owner", "--doctrine-id=21", "--owner=TEST"], "primary"
+            ) is True
+        spy.assert_called_once_with(21, "TEST")
 
     def test_rename_doctrine_needs_an_id_and_a_name(self):
         with patch.object(fit_update, "rename_doctrine_command", return_value=True) as spy:
@@ -243,21 +255,21 @@ class TestAdd:
         assert workflow.call_args.kwargs["fit_id"] == 313
         assert workflow.call_args.kwargs["clear_existing"] is True
 
-    def test_meta_file_add_passes_only_assignment_markets_as_market_flag(
-        self, tmp_path, workflow
-    ):
-        """``doctrine_fits.market_flag`` stores assignment values only. Any
-        other configured market passes ``None``, which inserts ``primary``
-        and leaves an existing row's flag unchanged."""
+    def test_meta_file_add_writes_exactly_the_selected_markets(self, tmp_path, workflow):
+        """Each market holds its own fits: no market is written for another."""
         meta = _meta_file(tmp_path)
-        assignment_markets = MARKETS_ASSIGNMENT.split(", ")
-        for market in [*MARKET_DB_MAP, "all"]:
+        for market, db_alias in MARKET_DB_MAP.items():
             handle_fit_manager(
                 ["add", "--file=fit.txt", f"--meta-file={meta}", f"--market={market}"],
                 market,
             )
-            expected = market if market in assignment_markets else None
-            assert workflow.call_args.kwargs["market_flag"] == expected, market
+            assert workflow.call_args.kwargs["target_aliases"] == [db_alias], market
+        handle_fit_manager(
+            ["add", "--file=fit.txt", f"--meta-file={meta}", "--market=all"], "all"
+        )
+        assert sorted(workflow.call_args.kwargs["target_aliases"]) == sorted(
+            set(MARKET_DB_MAP.values())
+        )
 
     def test_add_requires_exactly_one_metadata_source(self, tmp_path, workflow):
         meta = _meta_file(tmp_path)
@@ -409,8 +421,7 @@ class TestFindTrackedFit:
                 engine = create_engine(f"sqlite:///{tmp_path / alias}.db")
                 with engine.begin() as conn:
                     conn.execute(text(
-                        "CREATE TABLE doctrine_fits (doctrine_id INTEGER, fit_id INTEGER, "
-                        "market_flag TEXT, doctrine_name TEXT, fit_name TEXT, "
+                        "CREATE TABLE doctrine_fits (doctrine_id INTEGER, fit_id INTEGER, doctrine_name TEXT, fit_name TEXT, "
                         "ship_name TEXT, ship_type_id INTEGER, target INTEGER)"
                     ))
                     if alias != PRIMARY_DB:

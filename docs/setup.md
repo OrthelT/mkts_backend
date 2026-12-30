@@ -177,8 +177,8 @@ This is a maintainer task. Create its Turso database and add a complete
 `gsheets_url` (empty when unused). Supply the matching credentials.
 
 SDE and fitting data must already exist. Adding a settings block enables routing,
-but does not populate doctrine reference data or remove the current
-primary/market3 fitting-assignment relationship.
+but does not populate doctrine reference data. A new market starts with no
+doctrine fits; add them with `fit-manager add` or `fit-manager assign-market`.
 
 `scripts/seed_new_market.py` copies reference tables from an existing market.
 Have the maintainer review its dry-run with explicit source/destination database

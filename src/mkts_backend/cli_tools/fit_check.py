@@ -50,7 +50,6 @@ class DoctrineFitInfo:
     target: int
     doctrine_name: str
     doctrine_id: int
-    market_flag: Optional[str] = None
 
 
 @dataclass

@@ -73,6 +73,16 @@ doctrines = "doctrines_mkt_4H"
 low_stock = "deployment_low_stock"  # `module --market=deployment --list-all` + in_market
 all = "deployment_all"              # every targeted item, including adequate stock
 # ============================================================================
+# DOCTRINES
+# ============================================================================
+# Who a doctrine can belong to. The first owner is the default for a new
+# doctrine. The owner is a record on the doctrine in the shared fittings
+# database (fittings_doctrine.owner); nothing else reads it.
+
+[doctrines]
+owners = ["WC", "TEST"]
+
+# ============================================================================
 # SHARED DATABASE CONFIGURATION
 # ============================================================================
 # Market-independent databases (same for every market). All per-market DB

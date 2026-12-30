@@ -30,13 +30,13 @@ from mkts_backend.config import DatabaseConfig
 from mkts_backend.config import db_config as _db_config_module
 from mkts_backend.config.logging_config import configure_logging
 from mkts_backend.config.market_context import MarketContext
+from mkts_backend.config.settings_service import SettingsService
 from mkts_backend.db.unit_of_work import ReplicaUnitOfWork, savepoint
 from mkts_backend.utils.db_utils import add_missing_items_to_watchlist
 from mkts_backend.utils.doctrine_update import (
     DoctrineFit,
     ensure_friendly_name_column,
     get_fit_target,
-    normalize_market_flag,
     populate_friendly_names_from_json,
     refresh_doctrines_for_fit,
     remove_all_doctrine_fits_for_fit,
@@ -48,7 +48,6 @@ from mkts_backend.utils.doctrine_update import (
     set_lead_ship,
     sync_doctrine_names,
     update_doctrine_friendly_name,
-    update_fit_market_flag,
     upsert_doctrine_fits,
     upsert_doctrine_map,
     upsert_lead_ship,
@@ -63,6 +62,7 @@ from mkts_backend.utils.parse_fits import (
     get_next_doctrine_id,
     remove_all_doctrine_links_for_fit,
     remove_doctrine_link,
+    resolve_doctrine_owner,
     update_fit_workflow,
 )
 
@@ -79,13 +79,13 @@ def _uow(**kwargs) -> ReplicaUnitOfWork:
     return ReplicaUnitOfWork(**kwargs)
 
 
-def _configured_market_db_aliases(market_flag: Optional[str] = None) -> List[str]:
-    """Return DB aliases for configured markets, optionally filtered by ``market_flag``."""
-    if market_flag is None:
+def _configured_market_db_aliases(market: Optional[str] = None) -> List[str]:
+    """Return the DB alias of ``market``, or of every configured market for ``None`` or ``all``."""
+    if market is None:
         markets = MarketContext.list_available()
     else:
         from mkts_backend.cli_tools.market_args import expand_market_alias
-        markets = expand_market_alias(market_flag)
+        markets = expand_market_alias(market)
     aliases: List[str] = []
     for market in markets:
         try:
@@ -111,43 +111,6 @@ def _market_name_for_db_alias(db_alias: str) -> str:
     return db_alias
 
 
-def _discover_fits_across_markets(
-    doctrine_id: int,
-) -> tuple[List[int], List[str], List[tuple[str, str]]]:
-    """Query every configured market for fits in ``doctrine_id``."""
-    fit_ids: List[int] = []
-    queried: List[str] = []
-    skipped: List[tuple[str, str]] = []
-    for source_alias in _configured_market_db_aliases():
-        try:
-            rows = get_doctrine_fits_from_market(doctrine_id, source_alias)
-        except Exception as e:
-            logger.warning(
-                "Skipping market '%s' during fit discovery for doctrine %s: %s",
-                source_alias, doctrine_id, e,
-            )
-            skipped.append((source_alias, str(e)))
-            continue
-        queried.append(source_alias)
-        for fid in rows:
-            if fid not in fit_ids:
-                fit_ids.append(fid)
-    return fit_ids, queried, skipped
-
-
-def _render_no_fits_message(
-    doctrine_id: int, queried: List[str], skipped: List[tuple[str, str]]
-) -> None:
-    """Render the 'no fits found' warning, distinguishing queried vs skipped."""
-    parts = [f"No fits found for doctrine {doctrine_id}"]
-    if queried:
-        parts.append(f"in ({', '.join(queried)})")
-    if skipped:
-        skipped_str = ", ".join(f"{a}: {msg}" for a, msg in skipped)
-        parts.append(f"(skipped: {skipped_str})")
-    console.print(f"[yellow]{' '.join(parts)}[/yellow]")
-
-
 def get_available_doctrines() -> List[dict]:
     """Get list of available doctrines from fittings database."""
     with _uow(auto_push=False) as uow:
@@ -156,8 +119,7 @@ def get_available_doctrines() -> List[dict]:
                 text("SELECT id, name, description FROM fittings_doctrine ORDER BY name")
             )
             return [
-                {"id": row[0], "name": row[1], "description": row[2] or ""}
-                for row in result
+                {"id": row[0], "name": row[1], "description": row[2] or ""} for row in result
             ]
 
 
@@ -168,7 +130,8 @@ def get_market_doctrines(db_alias: str) -> List[dict]:
             result = conn.execute(
                 text(
                     """
-                    SELECT doctrine_id, MIN(TRIM(doctrine_name)) AS name, COUNT(DISTINCT fit_id)
+                    SELECT doctrine_id, MIN(TRIM(doctrine_name)) AS name,
+                           COUNT(DISTINCT fit_id)
                     FROM doctrine_fits
                     GROUP BY doctrine_id
                     ORDER BY name
@@ -193,42 +156,17 @@ def get_fits_list(db_alias: str) -> List[dict]:
     """Get list of fits from ``doctrine_fits`` table."""
     with _uow(auto_push=False) as uow:
         with uow.read(db_alias) as conn:
-            try:
-                result = conn.execute(
-                    text(
-                        """
-                        SELECT fit_id, TRIM(fit_name), ship_name, TRIM(doctrine_name),
-                               target, market_flag, friendly_name
-                        FROM doctrine_fits
-                        ORDER BY ship_name, doctrine_name, fit_name
-                        """
-                    )
+            result = conn.execute(
+                text(
+                    """
+                    SELECT fit_id, TRIM(fit_name) AS fit_name, ship_name,
+                           TRIM(doctrine_name) AS doctrine_name, target, friendly_name
+                    FROM doctrine_fits
+                    ORDER BY ship_name, doctrine_name, fit_name
+                    """
                 )
-                has_market_flag = True
-            except Exception:
-                result = conn.execute(
-                    text(
-                        """
-                        SELECT fit_id, fit_name, ship_name, doctrine_name, target
-                        FROM doctrine_fits
-                        ORDER BY doctrine_name, fit_name
-                        """
-                    )
-                )
-                has_market_flag = False
-
-            return [
-                {
-                    "fit_id": row[0],
-                    "fit_name": row[1],
-                    "ship_name": row[2],
-                    "doctrine_name": row[3],
-                    "target": row[4],
-                    "market_flag": row[5] if has_market_flag and len(row) > 5 else "primary",
-                    "friendly_name": row[6] if has_market_flag and len(row) > 6 else None,
-                }
-                for row in result
-            ]
+            )
+            return [dict(row) for row in result.mappings()]
 
 
 def display_fits_table(fits: List[dict]) -> None:
@@ -283,6 +221,11 @@ def display_doctrines_table(doctrines: List[dict]) -> None:
     console.print(table)
 
 
+def _prompt_owner() -> str:
+    owners = SettingsService().doctrine_owners
+    return Prompt.ask("[bold]Owner[/bold]", choices=owners, default=owners[0])
+
+
 def _prompt_new_doctrine() -> tuple[Optional[int], Optional[str], Optional[dict]]:
     """Prompt for a new doctrine. Writes nothing.
 
@@ -298,6 +241,7 @@ def _prompt_new_doctrine() -> tuple[Optional[int], Optional[str], Optional[dict]
         console.print("[red]Error: Doctrine name is required[/red]")
         return None, None, None
     new_doctrine_desc = Prompt.ask("[bold]Description[/bold]", default="")
+    new_doctrine_owner = _prompt_owner()
 
     with _uow(auto_push=False) as uow:
         with uow.read("fittings") as fconn:
@@ -321,6 +265,7 @@ def _prompt_new_doctrine() -> tuple[Optional[int], Optional[str], Optional[dict]
         "doctrine_id": new_doctrine_id,
         "name": new_doctrine_name,
         "description": new_doctrine_desc,
+        "owner": new_doctrine_owner,
     }
 
 
@@ -329,9 +274,10 @@ def interactive_add_fit(
     eft_text: Optional[str] = None,
     dry_run: bool = False,
     target_alias: str = "wcmkt",
-    market_flag: str = "primary",
+    market: str = "primary",
 ) -> bool:
-    """Interactively add a new fit with prompts for metadata."""
+    """Interactively add a new fit to ``target_alias``, or to every market for ``all``."""
+    target_aliases = _configured_market_db_aliases() if market == "all" else [target_alias]
     try:
         if fit_file:
             parse_result = parse_eft_file(fit_file)
@@ -433,13 +379,6 @@ def interactive_add_fit(
     target = IntPrompt.ask("[bold]Target quantity[/bold]", default=100)
     fit_id = IntPrompt.ask("[bold]Fit ID[/bold] (unique identifier)")
 
-    market_choices = ["primary", "deployment", "all"]
-    market_flag = Prompt.ask(
-        "[bold]Market assignment[/bold]",
-        choices=market_choices,
-        default="all" if market_flag in ("both", "all") else (market_flag or "primary"),
-    )
-
     console.print()
     console.print(
         Panel(
@@ -449,8 +388,7 @@ def interactive_add_fit(
             f"[bold]Description:[/bold] {description}\n"
             f"[bold]Doctrine(s):[/bold] {doctrine_ids or 'None'}\n"
             f"[bold]Target:[/bold] {target}\n"
-            f"[bold]Market:[/bold] {market_flag}\n"
-            f"[bold]Database:[/bold] {target_alias}",
+            f"[bold]Markets:[/bold] {', '.join(target_aliases)}",
             title="[bold green]Fit Summary[/bold green]",
             border_style="green",
         )
@@ -489,11 +427,6 @@ def interactive_add_fit(
         fit_file = eft_temp_path
 
     try:
-        if market_flag in ("both", "all"):
-            target_aliases = _configured_market_db_aliases()
-        else:
-            target_aliases = [target_alias]
-
         with _uow() as uow:
             if new_doctrine:
                 with uow.tx("fittings") as fconn:
@@ -520,7 +453,6 @@ def interactive_add_fit(
                     if uow.db(alias).alias in uow.failed:
                         continue
                     with uow.tx(alias) as conn:
-                        update_fit_market_flag(conn, fit_id, market_flag, db_label=alias)
                         for did in doctrine_ids:
                             d_name = doctrine_name_map[did]
                             inserted = upsert_lead_ship(
@@ -551,156 +483,6 @@ def interactive_add_fit(
         os.unlink(meta_path)
         if eft_temp_path:
             os.unlink(eft_temp_path)
-
-
-def _find_doctrine_fits_rows_with_fallback(
-    fit_id: int,
-    db_alias: str,
-    doctrine_id: Optional[int] = None,
-) -> List[dict]:
-    """Query ``doctrine_fits`` in ``db_alias``, falling back to other configured markets."""
-    rows = _get_doctrine_fits_rows(fit_id, db_alias, doctrine_id)
-    if rows:
-        return rows
-    for fallback in _configured_market_db_aliases():
-        if fallback == db_alias:
-            continue
-        rows = _get_doctrine_fits_rows(fit_id, fallback, doctrine_id)
-        if rows:
-            logger.info(f"Fit {fit_id} not in {db_alias}, found in {fallback}")
-            return rows
-    return []
-
-
-def assign_market_command(
-    fit_id: int,
-    market_flag: str,
-    db_alias: str = "wcmkt",
-    doctrine_id: Optional[int] = None,
-    skip_confirm: bool = False,
-) -> dict:
-    """Assign a market flag to a fit with preview and confirmation."""
-    if market_flag not in ("primary", "deployment", "both", "all"):
-        console.print(
-            f"[red]Error: invalid market '{market_flag}'. "
-            "Must be 'primary', 'deployment', or 'all'[/red]"
-        )
-        return {}
-
-    try:
-        rows = _find_doctrine_fits_rows_with_fallback(fit_id, db_alias, doctrine_id)
-        if not rows:
-            console.print(
-                f"[yellow]No doctrine_fits rows found for fit {fit_id}"
-                + (f" in doctrine {doctrine_id}" if doctrine_id else "")
-                + "[/yellow]"
-            )
-            return {}
-
-        plans = [_plan_market_action(row, market_flag, mode="assign") for row in rows]
-
-        if not skip_confirm:
-            _display_market_preview(plans, market_flag, mode="assign")
-            if not Confirm.ask("[bold]Proceed with these changes?[/bold]"):
-                console.print("[yellow]Cancelled[/yellow]")
-                return {}
-
-        return _execute_market_plan(plans, db_alias=db_alias)
-
-    except Exception as e:
-        console.print(f"[red]Error in assign-market: {e}[/red]")
-        logger.exception("Error in assign_market_command")
-        return {}
-
-
-def assign_doctrine_market(
-    doctrine_id: int,
-    market_flag: str,
-    db_alias: str = "wcmkt",
-) -> bool:
-    """Assign a market flag to all fits in a doctrine."""
-    if market_flag not in ("primary", "deployment", "both", "all"):
-        console.print(
-            f"[red]Error: invalid market '{market_flag}'. "
-            "Must be 'primary', 'deployment', or 'all'[/red]"
-        )
-        return False
-
-    fit_ids, queried_aliases, skipped = _discover_fits_across_markets(doctrine_id)
-    if not fit_ids:
-        _render_no_fits_message(doctrine_id, queried_aliases, skipped)
-        return False
-
-    all_doctrines = get_available_doctrines()
-    doctrine_name = next(
-        (d["name"] for d in all_doctrines if d["id"] == doctrine_id),
-        f"ID {doctrine_id}",
-    )
-
-    all_plans = []
-    for fid in fit_ids:
-        for row in _find_doctrine_fits_rows_with_fallback(fid, db_alias, doctrine_id):
-            all_plans.append(_plan_market_action(row, market_flag, mode="assign"))
-
-    if not all_plans:
-        console.print(f"[yellow]No doctrine_fits rows found for doctrine {doctrine_id}[/yellow]")
-        return False
-
-    _display_market_preview(all_plans, market_flag, mode="assign", doctrine_name=doctrine_name)
-
-    prompt_msg = (
-        f"[bold]Assign doctrine '{escape(doctrine_name)}' to "
-        f"'{market_flag}' market?[/bold]"
-    )
-    if not Confirm.ask(prompt_msg):
-        console.print("[yellow]Cancelled[/yellow]")
-        return False
-
-    console.print()
-    result = _execute_market_plan(all_plans, db_alias=db_alias)
-
-    summary = (
-        f"\n[bold]Summary:[/bold] {result['updated']} updated, "
-        f"{result['skipped']} skipped"
-    )
-    if result.get("step_failures"):
-        summary += f", [red]{result['step_failures']} step failures[/red]"
-    console.print(summary)
-    return (
-        result["updated"] > 0
-        and not result.get("push_failed")
-        and not result.get("bucket_failures")
-        and not result.get("step_failures")
-    )
-
-
-def _flag_to_aliases(flag: str) -> set[str]:
-    """Return the set of explicit database aliases a ``market_flag`` implies.
-
-    ``market3`` is shimmed to ``primary`` — a fit stocked in ``primary`` is also
-    stocked in ``market3``. ``both`` (legacy) and ``all`` cover every configured
-    market.
-    """
-    available = set(MarketContext.list_available())
-
-    def _alias(market: str) -> Optional[str]:
-        return MarketContext.from_settings(market).database_alias if market in available else None
-
-    primary = _alias("primary")
-    deployment = _alias("deployment")
-    market3 = _alias("market3")
-    all_markets = set(_configured_market_db_aliases())
-
-    flag_map: dict[str, set[str]] = {
-        "primary": {a for a in (primary, market3) if a},
-        "deployment": {a for a in (deployment,) if a},
-        "market3": {a for a in (market3,) if a},
-        "both": all_markets,
-        "all": all_markets,
-    }
-    if flag not in flag_map:
-        logger.warning(f"Unexpected market_flag '{flag}' — treating as empty alias set")
-    return flag_map.get(flag, set())
 
 
 def _needs_provisioning(conn, fit_id: int, doctrine_id: int | None = None) -> bool:
@@ -748,60 +530,53 @@ def _check_fit_orphaned(conn, fit_id: int) -> bool:
 
 
 def _get_doctrine_fits_rows(
-    fit_id: int,
-    db_alias: str = "wcmkt",
+    db_alias: str,
+    *,
+    fit_id: Optional[int] = None,
     doctrine_id: Optional[int] = None,
 ) -> List[dict]:
-    """Get ``doctrine_fits`` rows for a fit, optionally filtered by ``doctrine_id``."""
+    """Get one market's ``doctrine_fits`` rows for a fit, a doctrine, or both."""
+    params = {
+        column: value
+        for column, value in (("fit_id", fit_id), ("doctrine_id", doctrine_id))
+        if value is not None
+    }
+    where = " AND ".join(f"{column} = :{column}" for column in params)
     with _uow(auto_push=False) as uow:
-        found_in = uow.db(db_alias).alias
         with uow.read(db_alias) as conn:
-            if doctrine_id is not None:
-                result = conn.execute(
-                    text(
-                        "SELECT doctrine_id, fit_id, market_flag, doctrine_name, "
-                        "fit_name, ship_name, ship_type_id, target "
-                        "FROM doctrine_fits WHERE fit_id = :fit_id AND doctrine_id = :doctrine_id"
-                    ),
-                    {"fit_id": fit_id, "doctrine_id": doctrine_id},
-                ).fetchall()
-            else:
-                result = conn.execute(
-                    text(
-                        "SELECT doctrine_id, fit_id, market_flag, doctrine_name, "
-                        "fit_name, ship_name, ship_type_id, target "
-                        "FROM doctrine_fits WHERE fit_id = :fit_id"
-                    ),
-                    {"fit_id": fit_id},
-                ).fetchall()
-    return [
-        {
-            "db_alias": found_in,
-            "doctrine_id": r[0],
-            "fit_id": r[1],
-            "market_flag": r[2],
-            "doctrine_name": r[3],
-            "fit_name": r[4],
-            "ship_name": r[5],
-            "ship_type_id": r[6],
-            "target": r[7],
-        }
-        for r in result
-    ]
+            result = conn.execute(
+                text(
+                    "SELECT doctrine_id, fit_id, doctrine_name, fit_name, ship_name, "
+                    f"ship_type_id, target FROM doctrine_fits WHERE {where}"
+                ),
+                params,
+            )
+            return [dict(row) for row in result.mappings()]
+
+
+def _doctrine_fits_by_market(
+    *, fit_id: Optional[int] = None, doctrine_id: Optional[int] = None
+) -> dict[str, List[dict]]:
+    """Get the ``doctrine_fits`` rows of a fit or a doctrine in every configured market.
+
+    A fit is in a market exactly when that market's database holds the row, so
+    a market that cannot be read raises: it must not look like a market the
+    fit is absent from.
+    """
+    return {
+        alias: _get_doctrine_fits_rows(alias, fit_id=fit_id, doctrine_id=doctrine_id)
+        for alias in _configured_market_db_aliases()
+    }
 
 
 def find_tracked_fit(fit_id: int) -> tuple[List[str], Optional[dict]]:
     """Find the markets that track ``fit_id`` and the metadata they store."""
-    db_aliases: List[str] = []
-    rows: List[dict] = []
-    for alias in _configured_market_db_aliases():
-        alias_rows = _get_doctrine_fits_rows(fit_id, alias)
-        if alias_rows:
-            db_aliases.append(alias)
-            rows = rows or alias_rows
-    if not rows:
+    rows_by_alias = _doctrine_fits_by_market(fit_id=fit_id)
+    db_aliases = [alias for alias, rows in rows_by_alias.items() if rows]
+    if not db_aliases:
         return [], None
 
+    rows = rows_by_alias[db_aliases[0]]
     fit_name = rows[0]["fit_name"] or f"Fit {fit_id}"
     target = rows[0]["target"]
     return db_aliases, {
@@ -813,95 +588,63 @@ def find_tracked_fit(fit_id: int) -> tuple[List[str], Optional[dict]]:
     }
 
 
-def _plan_market_action(
-    row: dict,
-    target_market: str,
-    mode: str = "unassign",
-) -> dict:
-    """Compute the planned action for a single ``doctrine_fits`` row."""
-    current_flag = row["market_flag"]
-    plan = {**row, "mode": mode}
+def _plan_market_changes(
+    rows_by_alias: dict[str, List[dict]], target_aliases: List[str], mode: str
+) -> List[dict]:
+    """Plan one entry per ``(doctrine_id, fit_id)`` found in any market.
 
-    if mode == "assign":
-        target_market = normalize_market_flag(target_market)
-        if current_flag == target_market:
-            plan["action"] = "skip"
-            plan["new_flag"] = current_flag
-            plan["reason"] = f"Already '{current_flag}'"
-        else:
-            plan["action"] = "update"
-            plan["new_flag"] = target_market
-            plan["reason"] = f"Change '{current_flag}' → '{target_market}'"
-    else:
-        if target_market in ("both", "all"):
-            plan["action"] = "remove"
-            plan["new_flag"] = None
-            plan["remove_flag"] = "all"
-            plan["reason"] = "Remove from all markets"
-        elif current_flag in ("both", "all"):
-            new_flag = "deployment" if target_market == "primary" else "primary"
-            plan["action"] = "update"
-            plan["new_flag"] = new_flag
-            plan["reason"] = f"Change '{current_flag}' → '{new_flag}'"
-        elif current_flag == target_market:
-            plan["action"] = "remove"
-            plan["new_flag"] = None
-            plan["remove_flag"] = current_flag
-            plan["reason"] = f"Remove — only on '{current_flag}'"
-        else:
-            plan["action"] = "skip"
-            plan["new_flag"] = current_flag
-            plan["reason"] = f"Not on '{target_market}' (is '{current_flag}')"
-
-    return plan
+    ``assign`` adds the row to each target market that lacks it. ``unassign``
+    removes the row from each target market that has it. A market that is not
+    a target is never changed. Each plan holds the row's metadata, the markets
+    that have the row now (``present``), the target markets that gain or lose
+    it (``change``), and, for ``assign``, the target markets that already have
+    it (``heal``): those are re-provisioned if one of the fit's rows is missing.
+    """
+    plans: dict[tuple[int, int], dict] = {}
+    for alias, rows in rows_by_alias.items():
+        for row in rows:
+            plan = plans.setdefault(
+                (row["doctrine_id"], row["fit_id"]), {**row, "mode": mode, "present": set()}
+            )
+            plan["present"].add(alias)
+    targets = set(target_aliases)
+    for plan in plans.values():
+        present = targets & plan["present"]
+        plan["change"] = targets - present if mode == "assign" else present
+        plan["heal"] = present if mode == "assign" else set()
+    return list(plans.values())
 
 
-def _display_market_preview(
-    plans: List[dict],
-    target_market: str,
-    mode: str = "unassign",
-    doctrine_name: Optional[str] = None,
-) -> None:
-    """Display a Rich table previewing what each fit will experience."""
-    label = "Assign" if mode == "assign" else "Unassign"
-    title = f"[bold cyan]{label} Preview[/bold cyan]"
+def _display_market_preview(plans: List[dict], doctrine_name: Optional[str] = None) -> None:
+    """Display a Rich table previewing the markets each fit gains or loses."""
+    assign = plans[0]["mode"] == "assign"
+    title = f"[bold cyan]{'Assign' if assign else 'Unassign'} Preview[/bold cyan]"
     if doctrine_name:
         title += f" — {doctrine_name}"
+    names = {alias: _market_name_for_db_alias(alias) for alias in _configured_market_db_aliases()}
 
     table = Table(title=title, box=box.ROUNDED, show_header=True, header_style="bold magenta")
-    table.add_column("Fit ID", style="dim", justify="right", width=8)
-    table.add_column("Fit Name", style="white", min_width=20)
-    table.add_column("Ship", style="cyan", min_width=14)
-    table.add_column("Current", justify="center", width=12)
-    table.add_column("Action", justify="center", width=10)
-    table.add_column("Result", min_width=20)
-
-    action_styles = {"update": "green", "remove": "red", "skip": "dim"}
+    table.add_column("Fit ID", style="dim", justify="right", width=7)
+    table.add_column("Fit Name", style="white")
+    table.add_column("Ship", style="cyan")
+    table.add_column("Markets now")
+    table.add_column("Change")
 
     for p in plans:
-        action_style = action_styles.get(p["action"], "white")
+        change = ", ".join(
+            f"{'+' if assign else '-'}{name}" for alias, name in names.items() if alias in p["change"]
+        )
         table.add_row(
             str(p["fit_id"]),
-            p.get("fit_name") or "?",
-            p.get("ship_name") or "?",
-            p["market_flag"],
-            f"[{action_style}]{p['action'].upper()}[/{action_style}]",
-            p["reason"],
+            p["fit_name"] or "?",
+            p["ship_name"] or "?",
+            ", ".join(name for alias, name in names.items() if alias in p["present"]),
+            f"[{'green' if assign else 'red'}]{change}[/]" if change else "[dim]none[/dim]",
         )
 
     console.print(table)
-
-    counts: dict[str, int] = {}
-    for p in plans:
-        counts[p["action"]] = counts.get(p["action"], 0) + 1
-    parts = []
-    if counts.get("update"):
-        parts.append(f"[green]{counts['update']} update[/green]")
-    if counts.get("remove"):
-        parts.append(f"[red]{counts['remove']} remove[/red]")
-    if counts.get("skip"):
-        parts.append(f"[dim]{counts['skip']} skip[/dim]")
-    console.print(f"  Planned: {', '.join(parts)}\n")
+    changing = sum(1 for p in plans if p["change"])
+    console.print(f"  Planned: {changing} to change, {len(plans) - changing} unchanged\n")
 
 
 def _prepare_watchlist_for_fit(
@@ -929,13 +672,7 @@ def _prepare_watchlist_for_fit(
     add_missing_items_to_watchlist(component_ids, db_alias=alias, conn=conn)
 
 
-def _provision_fit_in_market(
-    conn,
-    p: dict,
-    market_flag: str,
-    *,
-    fittings_conn,
-) -> bool:
+def _provision_fit_in_market(conn, p: dict, *, fittings_conn) -> bool:
     """Write every per-fit-per-market row inside the caller's transaction."""
     doctrine_fit = DoctrineFit.from_resolved(
         doctrine_id=p["doctrine_id"],
@@ -946,7 +683,7 @@ def _provision_fit_in_market(
         ship_type_id=p["ship_type_id"],
         ship_name=p["ship_name"],
     )
-    upsert_doctrine_fits(conn, doctrine_fit, market_flag=market_flag)
+    upsert_doctrine_fits(conn, doctrine_fit)
     upsert_doctrine_map(conn, p["doctrine_id"], p["fit_id"])
     upsert_ship_target(
         conn,
@@ -998,344 +735,140 @@ def _report_lead_ship(adopted: bool, fit_id: int, doctrine_id: int) -> None:
         )
 
 
-def _apply_step(
-    conn, step_type: str, p: dict, arg, alias: str = "", *, fittings_conn=None
-) -> bool:
-    """Apply one provisioning step within a caller-owned transaction."""
+def _apply_step(conn, step: str, p: dict, alias: str, *, fittings_conn) -> bool:
+    """Apply one step of a market plan in a caller-owned transaction.
+
+    ``provision`` adds the fit to the market, ``cleanup`` removes it, and
+    ``heal`` re-provisions a fit the market already has when one of its rows is
+    missing. Returns whether the step wrote the fit's rows.
+    """
     fit_id = p["fit_id"]
     doctrine_id = p["doctrine_id"]
 
-    if step_type == "update_and_heal":
-        new_flag = arg
-        update_fit_market_flag(
-            conn, fit_id, new_flag, doctrine_id=doctrine_id, db_label=alias
-        )
-        if _needs_provisioning(conn, fit_id, doctrine_id=doctrine_id):
-            adopted = _provision_fit_in_market(
-                conn, p, market_flag=new_flag, fittings_conn=fittings_conn
-            )
-            console.print(f"  [green]Provisioned[/green] missing data for fit {fit_id}")
-            _report_lead_ship(adopted, fit_id, doctrine_id)
-            return True
-        return False
-
-    if step_type == "provision":
-        adopted = _provision_fit_in_market(
-            conn, p, market_flag=arg, fittings_conn=fittings_conn
-        )
-        _report_lead_ship(adopted, fit_id, doctrine_id)
-        return True
-
-    if step_type == "cleanup":
+    if step == "cleanup":
         _cleanup_fit_in_market(conn, fit_id, doctrine_id)
         return True
 
-    if step_type == "heal_if_needed":
-        new_flag = arg
-        if _needs_provisioning(conn, fit_id, doctrine_id=doctrine_id):
-            adopted = _provision_fit_in_market(
-                conn, p, market_flag=new_flag, fittings_conn=fittings_conn
-            )
-            console.print(f"  [green]Provisioned[/green] missing data for fit {fit_id}")
-            _report_lead_ship(adopted, fit_id, doctrine_id)
-            return True
+    _prepare_watchlist_for_fit(p, alias, conn=conn, fittings_conn=fittings_conn)
+    if step == "heal" and not _needs_provisioning(conn, fit_id, doctrine_id=doctrine_id):
         return False
-
-    if step_type == "remove_row":
-        remove_doctrine_fits(conn, doctrine_id, fit_id)
-        remove_doctrine_map(conn, doctrine_id, fit_id)
-        return True
-
-    raise ValueError(f"Unknown step type: {step_type}")
+    adopted = _provision_fit_in_market(conn, p, fittings_conn=fittings_conn)
+    console.print(f"  [green]Provisioned[/green] fit {fit_id} in {alias}")
+    _report_lead_ship(adopted, fit_id, doctrine_id)
+    return True
 
 
-def _execute_market_plan(plans: List[dict], db_alias: str = "wcmkt") -> dict:
-    """Execute a list of planned assign / unassign / heal actions.
+def _execute_market_plan(plans: List[dict]) -> dict:
+    """Execute planned assign / unassign actions.
 
     Groups every write by market DB alias so each replica is opened once,
-    written inside one transaction per phase via :class:`ReplicaUnitOfWork`,
-    and pushed once at exit. An alias is skipped only when none of its
-    transactions committed.
-    Each step runs in a SAVEPOINT: a step that fails with a non-DB error rolls
-    back alone and the rest of its market's transaction still commits.
+    written inside one transaction via :class:`ReplicaUnitOfWork`, and pushed
+    once at exit. Each step runs in a SAVEPOINT: a step that fails with a
+    non-DB error rolls back alone and the rest of its market's transaction
+    still commits. A DB error rolls back that market and skips it.
     """
-    configured_aliases = _configured_market_db_aliases()
-    if not configured_aliases:
-        console.print(
-            "[red]Error: no markets configured — aborting plan execution.[/red] "
-            "Check `settings.toml` for a `[market.*]` section."
-        )
-        logger.error("_execute_market_plan aborted: _configured_market_db_aliases() returned []")
-        return {"updated": 0, "deleted": 0, "skipped": len(plans), "step_failures": 0}
+    buckets: dict[str, list[tuple[str, dict]]] = defaultdict(list)
+    for p in plans:
+        change_step = "provision" if p["mode"] == "assign" else "cleanup"
+        for alias in sorted(p["change"]):
+            buckets[alias].append((change_step, p))
+        for alias in sorted(p["heal"]):
+            buckets[alias].append(("heal", p))
 
-    buckets: dict[str, list] = defaultdict(list)
-    counters = {"updated": 0, "deleted": 0, "skipped": 0, "step_failures": 0}
-    deleted_fit_ids: set[int] = set()
-    heal_worked: dict[int, bool] = {}
-    plan_by_fit: dict[int, dict] = {}
-
+    changed: set[int] = set()
+    step_failures = 0
     with _uow() as uow:
-        canonical_db_alias = uow.db(db_alias).alias
-
-        # Phase 1: bucket every action by target alias
-        for p in plans:
-            fit_id = p["fit_id"]
-            doc_id = p["doctrine_id"]
-            plan_by_fit[fit_id] = p
-            action = p["action"]
-
-            if action == "update":
-                old_aliases = _flag_to_aliases(p["market_flag"])
-                new_aliases = _flag_to_aliases(p["new_flag"])
-                new_flag = p["new_flag"]
-
-                for alias in old_aliases & new_aliases:
-                    buckets[alias].append(("update_and_heal", p, new_flag))
-                for alias in new_aliases - old_aliases:
-                    buckets[alias].append(("provision", p, new_flag))
-                for alias in old_aliases - new_aliases:
-                    buckets[alias].append(("cleanup", p, None))
-
-                counters["updated"] += 1
-                console.print(
-                    f"  [green]Planned update[/green] fit {fit_id}: "
-                    f"market_flag '{p['market_flag']}' -> '{new_flag}'"
-                )
-
-            elif action == "remove":
-                # The row lives in every DB its flag covers, and in the DB the
-                # lookup found it in, which is not always the selected market's.
-                found_in = p.get("db_alias", canonical_db_alias)
-                for alias in _flag_to_aliases(p["remove_flag"]) | {found_in}:
-                    buckets[alias].append(("remove_row", p, None))
-                deleted_fit_ids.add(fit_id)
-                counters["deleted"] += 1
-                console.print(
-                    f"  [red]Planned remove[/red] fit {fit_id} from doctrine {doc_id} "
-                    f"({p.get('doctrine_name', '?')})"
-                )
-
-            elif p.get("mode") == "unassign":
-                # The fit is not on the unassigned market: nothing to write.
-                counters["skipped"] += 1
-
-            else:  # assign skip: heal missing rows in the markets it already has
-                heal_worked[id(p)] = False
-                for alias in _flag_to_aliases(p["new_flag"]):
-                    buckets[alias].append(("heal_if_needed", p, p["new_flag"]))
-
-        # Phase 2: collect watchlist needs per alias (written inside Phase 3's UoW tx)
-        watchlist_needs_by_alias: dict[str, list[int]] = defaultdict(list)
-        for alias, steps in buckets.items():
-            seen_w: set[int] = set()
-            for step_type, p, _ in steps:
-                if step_type in ("provision", "heal_if_needed", "update_and_heal"):
-                    fid_w = p["fit_id"]
-                    if fid_w not in seen_w:
-                        seen_w.add(fid_w)
-                        watchlist_needs_by_alias[alias].append(fid_w)
-
-        # Phase 3: execute each bucket (including watchlist prep) in a single transaction
-        fittings_cm = uow.read("fittings") if watchlist_needs_by_alias else nullcontext(None)
-        with fittings_cm as fconn:
+        provisions = any(step != "cleanup" for steps in buckets.values() for step, _ in steps)
+        with (uow.read("fittings") if provisions else nullcontext(None)) as fconn:
             for alias, steps in buckets.items():
                 current_fit_id: int | None = None
                 try:
                     with uow.tx(alias) as conn:
-                        for fit_id_w in watchlist_needs_by_alias.get(alias, ()):
-                            current_fit_id = fit_id_w
-                            try:
-                                with savepoint(conn):
-                                    _prepare_watchlist_for_fit(
-                                        plan_by_fit[fit_id_w],
-                                        alias,
-                                        conn=conn,
-                                        fittings_conn=fconn,
-                                    )
-                            except _DB_ERRORS:
-                                raise
-                            except Exception as e:
-                                console.print(
-                                    f"[red]Watchlist prep failed for fit {fit_id_w} on {alias}: {e}[/red]"
-                                )
-                                logger.exception(
-                                    "Unexpected error preparing watchlist for fit %s on %s",
-                                    fit_id_w,
-                                    alias,
-                                )
-                                counters["step_failures"] += 1
-
-                        for step_type, p, arg in steps:
+                        for step, p in steps:
                             current_fit_id = p["fit_id"]
                             try:
                                 with savepoint(conn):
-                                    did_work = _apply_step(
-                                        conn, step_type, p, arg, alias=alias, fittings_conn=fconn
-                                    )
+                                    if _apply_step(conn, step, p, alias, fittings_conn=fconn):
+                                        changed.add(id(p))
                             except _DB_ERRORS:
                                 raise
                             except Exception as step_err:
                                 console.print(
-                                    f"[red]Step {step_type} failed for fit {current_fit_id} on {alias}: "
+                                    f"[red]Step {step} failed for fit {current_fit_id} on {alias}: "
                                     f"{step_err}[/red] (bucket continues)"
                                 )
                                 logger.exception(
                                     "Non-DB error in %s for fit %s on %s",
-                                    step_type, current_fit_id, alias,
+                                    step, current_fit_id, alias,
                                 )
-                                counters["step_failures"] += 1
-                                continue
-                            if step_type == "heal_if_needed" and did_work:
-                                heal_worked[id(p)] = True
+                                step_failures += 1
                 except _DB_ERRORS as e:
                     console.print(
                         f"[yellow]Skipped {alias} (rolled back at fit {current_fit_id}): {e}[/yellow]"
                     )
 
-        for did in heal_worked.values():
-            if did:
-                counters["updated"] += 1
-            else:
-                counters["skipped"] += 1
-
-        # Phase 4: orphan cleanup for deleted fits (one transaction per configured alias)
-        if deleted_fit_ids:
-            for alias in configured_aliases:
-                current_fit_id = None
-                try:
-                    with uow.tx(alias) as conn:
-                        for fid in deleted_fit_ids:
-                            current_fit_id = fid
-                            if _check_fit_orphaned(conn, fid):
-                                removed = remove_doctrines_for_fit(conn, fid)
-                                st_removed = remove_ship_target(conn, fid)
-                                if removed:
-                                    console.print(
-                                        f"  [dim]Cleaned up {removed} orphaned doctrines rows "
-                                        f"for fit {fid} on {alias}[/dim]"
-                                    )
-                                if st_removed:
-                                    console.print(
-                                        f"  [dim]Cleaned up ship_targets for fit {fid} on {alias}[/dim]"
-                                    )
-                except _DB_ERRORS as e:
-                    console.print(
-                        f"[yellow]Orphan cleanup skipped for {alias} "
-                        f"(rolled back at fit {current_fit_id}): {e}[/yellow]"
-                    )
-
-    counters["push_failed"] = uow.push_failed
-    counters["bucket_failures"] = len(uow.failed)
-    return counters
+    return {
+        "changed": len(changed),
+        "skipped": len(plans) - len(changed),
+        "step_failures": step_failures,
+        "push_failed": uow.push_failed,
+        "bucket_failures": len(uow.failed),
+    }
 
 
-def unassign_market_command(
-    fit_id: int,
-    market_to_remove: str,
-    db_alias: str = "wcmkt",
+def change_market_assignment(
+    mode: str,
+    market: str,
+    *,
+    fit_id: Optional[int] = None,
     doctrine_id: Optional[int] = None,
-    skip_confirm: bool = False,
-) -> dict:
-    """Remove a fit from a specific market (or all)."""
-    if market_to_remove not in ("primary", "deployment", "both", "all"):
-        console.print(
-            f"[red]Error: invalid market '{market_to_remove}'. "
-            "Must be 'primary', 'deployment', or 'all'[/red]"
-        )
-        return {}
-
-    try:
-        rows = _find_doctrine_fits_rows_with_fallback(fit_id, db_alias, doctrine_id)
-        if not rows:
-            console.print(
-                f"[yellow]No doctrine_fits rows found for fit {fit_id}"
-                + (f" in doctrine {doctrine_id}" if doctrine_id else "")
-                + "[/yellow]"
-            )
-            return {}
-
-        plans = [_plan_market_action(row, market_to_remove, mode="unassign") for row in rows]
-
-        if not skip_confirm:
-            _display_market_preview(plans, market_to_remove)
-            if not Confirm.ask("[bold]Proceed with these changes?[/bold]"):
-                console.print("[yellow]Cancelled[/yellow]")
-                return {}
-
-        return _execute_market_plan(plans, db_alias=db_alias)
-
-    except Exception as e:
-        console.print(f"[red]Error in unassign-market: {e}[/red]")
-        logger.exception("Error in unassign_market_command")
-        return {}
-
-
-def unassign_doctrine_market(
-    doctrine_id: int,
-    market_to_remove: str,
-    db_alias: str = "wcmkt",
 ) -> bool:
-    """Remove an entire doctrine from a specific market (or all)."""
-    if market_to_remove not in ("primary", "deployment", "both", "all"):
-        console.print(
-            f"[red]Error: invalid market '{market_to_remove}'. "
-            "Must be 'primary', 'deployment', or 'all'[/red]"
+    """Assign or unassign one fit, or every fit of a doctrine, in ``market``.
+
+    ``market`` is a configured market or ``all``. Each market holds its own set
+    of doctrine fits, so only the target markets change. Returns True only if a
+    row changed and nothing failed.
+    """
+    assign = mode == "assign"
+    subject = f"fit {fit_id}" if fit_id is not None else f"doctrine {doctrine_id}"
+    try:
+        target_aliases = _configured_market_db_aliases(market)
+        plans = _plan_market_changes(
+            _doctrine_fits_by_market(fit_id=fit_id, doctrine_id=doctrine_id), target_aliases, mode
         )
+    except Exception as e:
+        console.print(f"[red]Error reading the markets for {subject}; nothing was changed: {e}[/red]")
+        logger.exception("Error planning %s-market for %s", mode, subject)
         return False
 
-    fit_ids, queried_aliases, skipped = _discover_fits_across_markets(doctrine_id)
-    if not fit_ids:
-        _render_no_fits_message(doctrine_id, queried_aliases, skipped)
+    if not plans:
+        console.print(f"[yellow]No doctrine_fits rows found for {subject} in any market[/yellow]")
         return False
 
-    all_doctrines = get_available_doctrines()
-    doctrine_name = next(
-        (d["name"] for d in all_doctrines if d["id"] == doctrine_id), f"ID {doctrine_id}"
-    )
-
-    all_plans = []
-    for fid in fit_ids:
-        for row in _find_doctrine_fits_rows_with_fallback(fid, db_alias, doctrine_id):
-            all_plans.append(_plan_market_action(row, market_to_remove, mode="unassign"))
-
-    if not all_plans:
-        console.print(f"[yellow]No doctrine_fits rows found for doctrine {doctrine_id}[/yellow]")
+    _display_market_preview(plans, plans[0]["doctrine_name"] if doctrine_id is not None else None)
+    if not assign and not any(p["change"] for p in plans):
+        console.print(f"[yellow]{subject} is not in the '{market}' market; nothing to remove[/yellow]")
         return False
 
-    _display_market_preview(all_plans, market_to_remove, doctrine_name=doctrine_name)
-
-    shown_name = escape(doctrine_name)
-    if market_to_remove in ("both", "all"):
-        prompt_msg = (
-            f"[bold red]Remove doctrine '{shown_name}' from ALL markets? "
-            "This cannot be undone.[/bold red] "
-            "Fits will be maintained for other doctrines that use them."
-        )
-    else:
-        prompt_msg = (
-            f"[bold]Remove doctrine '{shown_name}' from "
-            f"'{market_to_remove}' market?[/bold]"
-        )
-
-    if not Confirm.ask(prompt_msg):
+    where = "every market" if market == "all" else f"the '{market}' market"
+    if not Confirm.ask(
+        f"[bold]{'Add' if assign else 'Remove'} {subject} "
+        f"{'to' if assign else 'from'} {where}?[/bold]"
+    ):
         console.print("[yellow]Cancelled[/yellow]")
         return False
 
     console.print()
-    result = _execute_market_plan(all_plans, db_alias=db_alias)
-
-    summary = (
-        f"\n[bold]Summary:[/bold] {result['updated']} updated, "
-        f"{result['deleted']} removed, {result['skipped']} skipped"
-    )
-    if result.get("step_failures"):
+    result = _execute_market_plan(plans)
+    summary = f"\n[bold]Summary:[/bold] {result['changed']} changed, {result['skipped']} unchanged"
+    if result["step_failures"]:
         summary += f", [red]{result['step_failures']} step failures[/red]"
     console.print(summary)
     return (
-        (result["updated"] > 0 or result["deleted"] > 0)
-        and not result.get("push_failed")
-        and not result.get("bucket_failures")
-        and not result.get("step_failures")
+        result["changed"] > 0
+        and not result["push_failed"]
+        and not result["bucket_failures"]
+        and not result["step_failures"]
     )
 
 
@@ -1366,6 +899,7 @@ def create_doctrine_command(
     description: Optional[str] = None,
     doctrine_id: Optional[int] = None,
     interactive: bool = True,
+    owner: Optional[str] = None,
 ) -> bool:
     """Create a new doctrine in ``fittings`` and push it to Turso."""
     if interactive:
@@ -1398,11 +932,15 @@ def create_doctrine_command(
         if description is None:
             description = Prompt.ask("[bold]Description[/bold]", default="")
 
+        if owner is None:
+            owner = _prompt_owner()
+
         console.print()
         console.print(
             Panel(
                 f"[bold]ID:[/bold] {doctrine_id}\n"
                 f"[bold]Name:[/bold] {name}\n"
+                f"[bold]Owner:[/bold] {owner}\n"
                 f"[bold]Description:[/bold] {description or '(none)'}",
                 title="[bold green]Doctrine Summary[/bold green]",
                 border_style="green",
@@ -1430,6 +968,7 @@ def create_doctrine_command(
                     doctrine_id=doctrine_id,
                     name=name,
                     description=description or "",
+                    owner=owner,
                     conn=fconn,
                 )
             if success:
@@ -1512,18 +1051,14 @@ def doctrine_add_fit_command(
     doctrine_id: Optional[int] = None,
     fit_ids: Optional[List[int]] = None,
     target: int = 100,
-    market_flag: str = "primary",
+    market: str = "primary",
     interactive: bool = True,
     db_alias: str = "wcmkt",
     skip_targets: bool = False,
 ) -> bool:
-    """Link existing fit(s) to a doctrine and provision market tracking."""
+    """Link existing fit(s) to a doctrine and add them to ``db_alias``, or to every market for ``all``."""
     fit_targets: dict[int, int] = {}
-
-    if market_flag in ("both", "all"):
-        target_aliases = _configured_market_db_aliases()
-    else:
-        target_aliases = [db_alias]
+    target_aliases = _configured_market_db_aliases() if market == "all" else [db_alias]
 
     def _get_existing_fit_ids_for_doctrine(did: int) -> set[int]:
         fits_per_alias = [
@@ -1625,15 +1160,6 @@ def doctrine_add_fit_command(
             )
         console.print(fit_table)
 
-        market_flag = Prompt.ask(
-            "\n[bold]Market assignment[/bold]",
-            choices=["primary", "deployment", "all"],
-            default="all" if market_flag in ("both", "all") else (market_flag or "primary"),
-        )
-        target_aliases = (
-            _configured_market_db_aliases() if market_flag in ("both", "all") else [db_alias]
-        )
-
         if skip_targets:
             console.print(
                 "\n[dim]Skipping target prompts (--skip-targets). "
@@ -1664,7 +1190,7 @@ def doctrine_add_fit_command(
             Panel(
                 f"[bold]Doctrine:[/bold] {doctrine_info['name']} (ID: {doctrine_id})\n"
                 f"[bold]Fits to add:[/bold] {len(valid_fits)}\n"
-                f"[bold]Market:[/bold] {market_flag}\n"
+                f"[bold]Markets:[/bold] {', '.join(target_aliases)}\n"
                 f"[bold]Targets:[/bold]\n{targets_summary}",
                 title="[bold green]Add Fits Summary[/bold green]",
                 border_style="green",
@@ -1733,9 +1259,7 @@ def doctrine_add_fit_command(
                                 "doctrine_name": doctrine_fit.doctrine_name,
                                 "target": fit_target,
                             }
-                            adopted = _provision_fit_in_market(
-                                conn, p, market_flag=market_flag, fittings_conn=fconn
-                            )
+                            adopted = _provision_fit_in_market(conn, p, fittings_conn=fconn)
                             _report_lead_ship(adopted, doctrine_fit.fit_id, doctrine_fit.doctrine_id)
                     for _, doctrine_fit, _ in prepared:
                         fit_alias_success[doctrine_fit.fit_id] += 1
@@ -1882,9 +1406,9 @@ def remove_fit_command(
 def update_lead_ship_command(
     doctrine_id: int,
     fit_id: int,
-    market_flag: str,
+    market: str,
 ) -> bool:
-    """Set or change the lead ship for a doctrine across one or more markets."""
+    """Set or change the lead ship for a doctrine in ``market`` (``all`` = every market)."""
     doctrines = get_available_doctrines()
     doctrine_info = next((d for d in doctrines if d["id"] == doctrine_id), None)
     if not doctrine_info:
@@ -1897,12 +1421,12 @@ def update_lead_ship_command(
         return False
 
     try:
-        target_aliases = _configured_market_db_aliases(market_flag)
+        target_aliases = _configured_market_db_aliases(market)
     except RuntimeError as e:
         console.print(f"[red]Error: {e}[/red]")
         return False
     if not target_aliases:
-        console.print(f"[red]Error: no DB aliases resolved for market '{market_flag}'[/red]")
+        console.print(f"[red]Error: no DB aliases resolved for market '{market}'[/red]")
         return False
 
     console.print()
@@ -1912,7 +1436,7 @@ def update_lead_ship_command(
     info_table.add_row("Doctrine", f"{doctrine_info['name']} (ID: {doctrine_id})")
     info_table.add_row("Fit", f"{fit_info['fit_name']} (ID: {fit_id})")
     info_table.add_row("Lead Ship", f"{fit_info['ship_name']} ({fit_info['ship_type_id']})")
-    info_table.add_row("Market", f"{market_flag} ({', '.join(target_aliases)})")
+    info_table.add_row("Market", f"{market} ({', '.join(target_aliases)})")
     console.print(info_table)
     console.print()
 
@@ -2116,22 +1640,12 @@ def doctrine_remove_fit_command(
     return success_count > 0 and fail_count == 0 and uow.ok
 
 
-def update_target_command(
-    fit_id: int,
-    target: int,
-    db_alias: str = "wcmkt",
-    market_flag: str = "primary",
-) -> bool:
-    """Update the target quantity for a fit across target markets."""
-    target_aliases = sorted(_flag_to_aliases(market_flag))
-    if not target_aliases:
-        target_aliases = [db_alias]
-
-    stored_flag = normalize_market_flag(market_flag)
+def update_target_command(fit_id: int, target: int, market: str) -> bool:
+    """Update the target quantity for a fit in ``market`` (``all`` = every market)."""
     ok = True
 
     with _uow() as uow:
-        for alias in target_aliases:
+        for alias in _configured_market_db_aliases(market):
             try:
                 with uow.read(alias) as rconn:
                     existing_target = get_fit_target(rconn, fit_id)
@@ -2157,10 +1671,9 @@ def update_target_command(
                 with uow.tx(alias) as conn:
                     conn.execute(
                         text(
-                            "UPDATE doctrine_fits SET target = :target, market_flag = :market_flag "
-                            "WHERE fit_id = :fit_id"
+                            "UPDATE doctrine_fits SET target = :target WHERE fit_id = :fit_id"
                         ),
-                        {"target": target, "market_flag": stored_flag, "fit_id": fit_id},
+                        {"target": target, "fit_id": fit_id},
                     )
                     upsert_ship_target(conn, fit_id, fit_name, ship_id, ship_name, target)
 
@@ -2217,6 +1730,36 @@ def update_friendly_name_command(
     return failures == 0 and uow.ok
 
 
+def _set_doctrine_field(uow, doctrine_id: int, column: str, value: str) -> bool:
+    """Set ``fittings_doctrine.<column>``. Returns False when the doctrine does not exist."""
+    with uow.tx("fittings", auto_touch=False) as fconn:
+        old = fconn.execute(
+            text(f"SELECT {column} FROM fittings_doctrine WHERE id = :id"), {"id": doctrine_id}
+        ).scalar()
+        if old not in (None, value):
+            fconn.execute(
+                text(
+                    f"UPDATE fittings_doctrine SET {column} = :value, last_updated = :now "
+                    "WHERE id = :id"
+                ),
+                {
+                    "id": doctrine_id,
+                    "value": value,
+                    "now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                },
+            )
+    if old is None:
+        console.print(f"[red]Doctrine {doctrine_id} not found in fittings_doctrine[/red]")
+        return False
+    if old != value:
+        uow.mark_touched("fittings")
+    console.print(
+        f"[green]Doctrine {doctrine_id} {column}: '{escape(old)}' -> '{escape(value)}' "
+        "(fittings)[/green]"
+    )
+    return True
+
+
 def rename_doctrine_command(doctrine_id: int, name: str) -> bool:
     """Rename a doctrine in ``fittings_doctrine`` and copy the name to every configured market."""
     name = name.strip()
@@ -2225,31 +1768,8 @@ def rename_doctrine_command(doctrine_id: int, name: str) -> bool:
         return False
 
     with _uow() as uow:
-        with uow.tx("fittings", auto_touch=False) as fconn:
-            old_name = fconn.execute(
-                text("SELECT name FROM fittings_doctrine WHERE id = :id"), {"id": doctrine_id}
-            ).scalar()
-            if old_name not in (None, name):
-                fconn.execute(
-                    text(
-                        "UPDATE fittings_doctrine SET name = :name, last_updated = :now "
-                        "WHERE id = :id"
-                    ),
-                    {
-                        "id": doctrine_id,
-                        "name": name,
-                        "now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                    },
-                )
-        if old_name is None:
-            console.print(f"[red]Doctrine {doctrine_id} not found in fittings_doctrine[/red]")
+        if not _set_doctrine_field(uow, doctrine_id, "name", name):
             return False
-        if old_name != name:
-            uow.mark_touched("fittings")
-        console.print(
-            f"[green]Doctrine {doctrine_id}: '{escape(old_name)}' -> '{escape(name)}' (fittings)[/green]"
-        )
-
         for alias in sorted(set(_configured_market_db_aliases())):
             try:
                 with uow.read("fittings") as fconn, uow.tx(alias, auto_touch=False) as conn:
@@ -2261,6 +1781,19 @@ def rename_doctrine_command(doctrine_id: int, name: str) -> bool:
                 console.print(f"[red]Failed to update doctrine names on {alias}: {exc}[/red]")
                 logger.exception("Error in rename_doctrine_command for %s", alias)
 
+    return uow.ok
+
+
+def set_doctrine_owner_command(doctrine_id: int, owner: str) -> bool:
+    """Set a doctrine's owner in ``fittings_doctrine``, the one place it is stored."""
+    try:
+        owner = resolve_doctrine_owner(owner)
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        return False
+    with _uow() as uow:
+        if not _set_doctrine_field(uow, doctrine_id, "owner", owner):
+            return False
     return uow.ok
 
 

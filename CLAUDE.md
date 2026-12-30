@@ -152,13 +152,17 @@ identical default-market/help handling.
 - `--fit-id` takes a comma-separated list only on `doctrine-add-fit` and
   `doctrine-remove-fit`. `doctrine-add-fit` always prompts for the doctrine and
   rejects `--doctrine-id`; do not promise unattended use.
-- Assignment uses `_flag_to_aliases`: `primary` includes market3, `deployment`
-  is separate, and `all` includes every configured market. `all` is stored as
-  `market_flag='both'` (`normalize_market_flag`), the only form the frontend
-  reads. An unassign skip writes nothing. Saved target updates
-  share that mapping. Assignment/unassignment validators still restrict choices
-  to primary/deployment/all; an arbitrary new configured market is not fully
-  supported by that assignment model. `assign-market` replaces membership.
+- Each market holds its own set of doctrine fits. A fit is in a market for a
+  doctrine exactly when that market's `doctrine_fits` holds the
+  `(doctrine_id, fit_id)` row; no market stands in for another, and this
+  repository neither reads nor writes `doctrine_fits.market_flag` (see "Data
+  and writer ownership"). `assign-market` adds the row to the selected market and
+  `unassign-market` removes it (`change_market_assignment` in
+  `fit_update.py`); neither changes another market. Both accept any configured
+  market or `all`. They read every configured market before writing and stop
+  if one cannot be read. `assign-market` fails for a fit that no market
+  tracks; use `add` or `doctrine-add-fit`. An unassign from a market without
+  the fit writes nothing. `update-target` writes the selected market only.
 - `fit-manager remove` acts on the selected market; `--market=all` removes
   everywhere. It deletes the shared `fittings_doctrine_fittings` links only when
   no other market still tracks the fit (`keep_doctrine_links`).
@@ -195,6 +199,22 @@ name sync is logged and does not stop the run. `fit-manager rename-doctrine`
 is the only CLI path that changes an existing `fittings_doctrine.name`; it then
 runs the same sync on every configured market. Change a name there, never in
 a market table.
+
+`fittings_doctrine.owner` records who a doctrine belongs to. It is a record
+only: no market database stores it, and no report, pipeline step, or the
+frontend reads it. Do not add owner-based behavior without being asked. Valid
+owners are `[doctrines] owners` in `settings.toml`
+(`SettingsService().doctrine_owners`; the first is the default), enforced by
+`resolve_doctrine_owner()` (`utils/parse_fits.py`). Only `create_doctrine()`
+and `fit-manager set-doctrine-owner` write the column, so no other command
+depends on it. The column is `TEXT NOT NULL DEFAULT '<default owner>'`, added
+to the fittings database by `scripts/add_doctrine_owner.py`
+(`ALTER TABLE ... ADD COLUMN`, which pyturso records in CDC as that statement).
+
+`doctrine_fits.market_flag` is retired. The column still exists in the
+production market databases with stale values, and new rows leave it NULL. It
+is not in the `DoctrineFitItems` model. Drop it only after `wcapi`, which
+still maps it, stops reading it.
 After the push, `update_google_sheets()` (`cli.py`) writes the primary market's
 Sheets and, when `[google_sheets] deployment_enabled` is also on, the deployment
 `low_stock` worksheet (`module --list-all` rows plus `in_market`) and the

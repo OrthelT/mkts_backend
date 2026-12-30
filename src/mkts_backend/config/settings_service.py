@@ -155,6 +155,13 @@ class SettingsService:
         """
         return timedelta(hours=float(self._require("jita", "cache_ttl_hours")))  # type: ignore[arg-type]
 
+    # ---- [doctrines] ----
+
+    @property
+    def doctrine_owners(self) -> list[str]:
+        """Valid doctrine owners. The first is the default for a new doctrine."""
+        return list(self._require("doctrines", "owners"))  # type: ignore[arg-type]
+
     # ---- [auth] ----
 
     @property

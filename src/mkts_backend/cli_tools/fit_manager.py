@@ -34,10 +34,8 @@ logger = configure_logging(__name__)
 PROG = "mkts-backend fit-manager"
 
 # Market values shown in help. MARKETS_ANY follows settings.toml, so a new
-# [markets.*] block appears with no edit here. The assignment model
-# (fit_update._flag_to_aliases) accepts only the three in MARKETS_ASSIGNMENT.
+# [markets.*] block appears with no edit here.
 MARKETS_ANY = ", ".join([*MARKET_DB_MAP, "all"])
-MARKETS_ASSIGNMENT = "primary, deployment, all"
 
 _MARKET_FLAGS = {"market", "primary", "deployment", "north", "all", "both"}
 _GLOBAL_FLAGS = {"help", "env"}
@@ -52,7 +50,8 @@ Metadata file (JSON):
     "target": 300
   }
 "doctrine_id" may be a list, such as [42, 43]. A doctrine that does not
-exist yet is created with the fit's name."""
+exist yet is created with the fit's name and the default owner; add
+"owner": "<owner>" to give it another owner."""
 
 _OPT_FILE = ("--file=<path>", "EFT fit file.")
 _OPT_PASTE = (
@@ -140,7 +139,6 @@ def _write_fit(
     metadata_override: dict | None = None,
     clear_existing: bool = True,
     dry_run: bool = False,
-    market_flag: str | None = None,
 ) -> bool:
     """Run ``update_fit_workflow`` across ``db_aliases`` and push each replica once."""
     if dry_run:
@@ -171,7 +169,6 @@ def _write_fit(
             target_aliases=db_aliases,
             metadata_override=metadata_override,
             uow=uow,
-            market_flag=market_flag,
         )
     if not uow.ok:
         failed = sorted(uow.failed | uow.failed_pushes)
@@ -199,7 +196,7 @@ def _run_add(inv: Invocation) -> bool:
             fit_file=fit_file,
             dry_run=dry_run,
             target_alias=inv.db_alias,
-            market_flag=inv.market,
+            market=inv.market,
         )
     return _write_fit(
         parse_fit_metadata(meta_file).fit_id,
@@ -207,10 +204,6 @@ def _run_add(inv: Invocation) -> bool:
         _selected_db_aliases(inv),
         meta_file=meta_file,
         dry_run=dry_run,
-        # doctrine_fits.market_flag stores assignment values only. Any other
-        # market passes None: a new row gets "primary", an existing row keeps
-        # its flag.
-        market_flag=inv.market if inv.market in MARKETS_ASSIGNMENT.split(", ") else None,
     )
 
 
@@ -239,6 +232,7 @@ def _run_update(inv: Invocation) -> bool:
                 "description": metadata.description,
                 "doctrine_id": metadata.doctrine_ids,
                 "target": metadata.target,
+                "owner": metadata.owner,
             }
 
     db_aliases, tracked_metadata = fit_update.find_tracked_fit(fit_id)
@@ -301,11 +295,19 @@ def _run_rename_doctrine(inv: Invocation) -> bool:
     return fit_update.rename_doctrine_command(doctrine_id, name)
 
 
+def _run_set_doctrine_owner(inv: Invocation) -> bool:
+    doctrine_id = inv.args.get_int("doctrine-id")
+    owner = inv.args.get_string("owner")
+    if doctrine_id is None or not owner:
+        return _fail("set-doctrine-owner requires --doctrine-id=<id> and --owner=<owner>")
+    return fit_update.set_doctrine_owner_command(doctrine_id, owner)
+
+
 def _run_doctrine_add_fit(inv: Invocation) -> bool:
     return fit_update.doctrine_add_fit_command(
         fit_ids=_fit_ids(inv),
         target=inv.args.get_int("target", default=100),
-        market_flag=inv.market,
+        market=inv.market,
         db_alias=inv.db_alias,
         skip_targets=inv.args.has_flag("skip-targets"),
     )
@@ -319,57 +321,22 @@ def _run_doctrine_remove_fit(inv: Invocation) -> bool:
     )
 
 
-def _plan_succeeded(result: dict, *changed_keys: str) -> bool:
-    """A market plan succeeded only if it changed a row and nothing failed.
-
-    A later bucket, its push, or one step inside an otherwise good bucket can
-    fail after rows were already updated, so a non-zero count is not enough.
-    """
-    return (
-        any(result.get(key, 0) for key in changed_keys)
-        and not result.get("push_failed")
-        and not result.get("bucket_failures")
-        and not result.get("step_failures")
-    )
-
-
-def _fit_or_doctrine(inv: Invocation, name: str) -> tuple[int | None, int | None] | None:
+def _change_market_assignment(inv: Invocation, mode: str) -> bool:
     fit_id = _single_fit_id(inv)
     doctrine_id = inv.args.get_int("doctrine-id")
     if (fit_id is None) == (doctrine_id is None):
-        _fail(f"{name} requires one of --fit-id=<id> or --doctrine-id=<id>")
-        return None
-    return fit_id, doctrine_id
+        return _fail(f"{mode}-market requires one of --fit-id=<id> or --doctrine-id=<id>")
+    return fit_update.change_market_assignment(
+        mode, inv.market, fit_id=fit_id, doctrine_id=doctrine_id
+    )
 
 
 def _run_assign_market(inv: Invocation) -> bool:
-    target = _fit_or_doctrine(inv, "assign-market")
-    if target is None:
-        return False
-    fit_id, doctrine_id = target
-    if doctrine_id is not None:
-        return fit_update.assign_doctrine_market(
-            doctrine_id, inv.market, db_alias=inv.db_alias
-        )
-    result = fit_update.assign_market_command(
-        fit_id, inv.market, db_alias=inv.db_alias
-    )
-    return _plan_succeeded(result, "updated")
+    return _change_market_assignment(inv, "assign")
 
 
 def _run_unassign_market(inv: Invocation) -> bool:
-    target = _fit_or_doctrine(inv, "unassign-market")
-    if target is None:
-        return False
-    fit_id, doctrine_id = target
-    if doctrine_id is not None:
-        return fit_update.unassign_doctrine_market(
-            doctrine_id, inv.market, db_alias=inv.db_alias
-        )
-    result = fit_update.unassign_market_command(
-        fit_id, inv.market, db_alias=inv.db_alias
-    )
-    return _plan_succeeded(result, "updated", "deleted")
+    return _change_market_assignment(inv, "unassign")
 
 
 def _run_update_target(inv: Invocation) -> bool:
@@ -388,9 +355,7 @@ def _run_update_target(inv: Invocation) -> bool:
     ):
         print("Aborted: target unchanged")
         return False
-    return fit_update.update_target_command(
-        fit_id, target, market_flag=inv.market, db_alias=inv.db_alias
-    )
+    return fit_update.update_target_command(fit_id, target, inv.market)
 
 
 def _run_update_lead_ship(inv: Invocation) -> bool:
@@ -399,7 +364,7 @@ def _run_update_lead_ship(inv: Invocation) -> bool:
     if doctrine_id is None or fit_id is None:
         return _fail("update-lead-ship requires --doctrine-id=<id> and --fit-id=<id>")
     return fit_update.update_lead_ship_command(
-        doctrine_id=doctrine_id, fit_id=fit_id, market_flag=inv.market
+        doctrine_id=doctrine_id, fit_id=fit_id, market=inv.market
     )
 
 
@@ -442,8 +407,7 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
             _OPT_PASTE,
             (
                 "--interactive",
-                "Prompt for the description, doctrines, target, fit ID, and "
-                "market assignment.",
+                "Prompt for the description, doctrines, target, and fit ID.",
             ),
             (
                 "--meta-file=<path>",
@@ -461,9 +425,7 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
         notes=(
             "Give the fit with --file or --paste, and the metadata with\n"
             "--interactive or --meta-file.\n\n"
-            "With --interactive, the 'Market assignment' prompt defaults to\n"
-            "the --market value. Keep that default: the fit is written to the\n"
-            "--market database, or to every market when the answer is 'all'.\n\n"
+            "A new doctrine created with --interactive asks for its owner.\n\n"
             + _META_FILE_FORMAT
         ),
         examples=(
@@ -581,9 +543,11 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
             "option."
         ),
         notes=(
-            "Prompts for the doctrine ID, name, and description, then asks\n"
-            "for confirmation. Link fits to the new doctrine with\n"
-            "doctrine-add-fit, or while adding a fit with add --interactive."
+            "Prompts for the doctrine ID, name, description, and owner, then\n"
+            "asks for confirmation. The owners to choose from are listed in\n"
+            "settings.toml under [doctrines]. Link fits to the new doctrine\n"
+            "with doctrine-add-fit, or while adding a fit with\n"
+            "add --interactive."
         ),
         examples=(("Create a doctrine", "create-doctrine"),),
         run=_run_create_doctrine,
@@ -615,9 +579,36 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
         run=_run_rename_doctrine,
     ),
     Subcommand(
+        name="set-doctrine-owner",
+        group=_GROUP_DOCTRINES,
+        summary="Record which owner a doctrine belongs to",
+        usage=("--doctrine-id=<id> --owner=<owner>",),
+        options=(
+            ("--doctrine-id=<id>", "Doctrine to change. Required."),
+            (
+                "--owner=<owner>",
+                "New owner. One of the owners listed in settings.toml under "
+                "[doctrines].",
+            ),
+        ),
+        scope=(
+            "Writes the shared fittings database only. It takes no market "
+            "option."
+        ),
+        notes=(
+            "The owner is a record kept on the doctrine in the fittings\n"
+            "database. Reports and the market databases do not use it."
+        ),
+        examples=(
+            ("Give doctrine 103 to TEST",
+             "set-doctrine-owner --doctrine-id=103 --owner=TEST"),
+        ),
+        run=_run_set_doctrine_owner,
+    ),
+    Subcommand(
         name="list-doctrines",
         group=_GROUP_DOCTRINES,
-        summary="List the doctrines assigned to a market",
+        summary="List the doctrines in a market",
         usage=("[options]",),
         options=(_OPT_DB_ALIAS,),
         markets=MARKETS_ANY,
@@ -657,9 +648,7 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
         ),
         notes=(
             "The doctrine is always chosen at a prompt; there is no\n"
-            "--doctrine-id option. Fits already in the doctrine are skipped.\n"
-            "The 'Market assignment' prompt defaults to the --market value;\n"
-            "keep that default."
+            "--doctrine-id option. Fits already in the doctrine are skipped."
         ),
         examples=(
             ("Choose the doctrine and the fits at the prompts",
@@ -707,28 +696,32 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
     Subcommand(
         name="assign-market",
         group=_GROUP_MARKETS,
-        summary="Set which markets stock a fit or a whole doctrine",
+        summary="Add a fit or a whole doctrine to a market",
         usage=(
             "--fit-id=<id> --market=<name>",
             "--doctrine-id=<id> --market=<name>",
         ),
         options=(
-            ("--fit-id=<id>", "Assign one fit."),
-            ("--doctrine-id=<id>", "Assign every fit in a doctrine."),
+            ("--fit-id=<id>", "Assign one fit, in each of its doctrines."),
+            (
+                "--doctrine-id=<id>",
+                "Assign every fit that any market has in the doctrine.",
+            ),
         ),
-        markets=MARKETS_ASSIGNMENT,
+        markets=MARKETS_ANY,
         scope=(
-            "primary means the primary and market3 markets. deployment is "
-            "separate. all means every configured market. Assignment "
-            "replaces the current membership, so assigning deployment "
-            "removes a primary assignment."
+            "Each market has its own set of doctrine fits. Adds the fit to "
+            "the selected market; --market=all adds it to every configured "
+            "market. Other markets are not changed."
         ),
         notes=(
-            "Give one of --fit-id or --doctrine-id. Shows a preview of every\n"
-            "change and asks for confirmation before writing."
+            "Give one of --fit-id or --doctrine-id. The fit must already be\n"
+            "in at least one market; use add or doctrine-add-fit for a fit\n"
+            "that is in none. Shows a preview of every change and asks for\n"
+            "confirmation before writing."
         ),
         examples=(
-            ("Stock fit 313 in the deployment market only",
+            ("Also stock fit 313 in the deployment market",
              "assign-market --fit-id=313 --market=deployment"),
             ("Stock every fit of doctrine 21 in every market",
              "assign-market --doctrine-id=21 --market=all"),
@@ -744,18 +737,20 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
             "--doctrine-id=<id> --market=<name>",
         ),
         options=(
-            ("--fit-id=<id>", "Unassign one fit."),
+            ("--fit-id=<id>", "Unassign one fit, in each of its doctrines."),
             ("--doctrine-id=<id>", "Unassign every fit in a doctrine."),
         ),
-        markets=MARKETS_ASSIGNMENT,
+        markets=MARKETS_ANY,
         scope=(
-            "primary means the primary and market3 markets. deployment is "
-            "separate. all means every configured market. Other markets "
-            "keep the fit."
+            "Each market has its own set of doctrine fits. Removes the fit "
+            "from the selected market; --market=all removes it from every "
+            "configured market. Other markets are not changed."
         ),
         notes=(
             "Give one of --fit-id or --doctrine-id. Shows a preview of every\n"
-            "change and asks for confirmation before writing."
+            "change and asks for confirmation before writing. A fit that\n"
+            "stays in another doctrine in the market keeps its market data\n"
+            "and target."
         ),
         examples=(
             ("Stop stocking fit 313 in the deployment market",
@@ -780,8 +775,8 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
         ),
         markets=MARKETS_ANY,
         scope=(
-            "Writes the selected market. primary also writes market3. "
-            "--market=all writes every configured market."
+            "Writes the selected market only. --market=all writes every "
+            "configured market."
         ),
         notes=(
             "In a terminal, asks for confirmation before writing.\n"
@@ -806,8 +801,8 @@ _SUBCOMMAND_LIST: tuple[Subcommand, ...] = (
         ),
         markets=MARKETS_ANY,
         scope=(
-            "Writes the selected market only; primary does not include "
-            "market3 here. --market=all writes every configured market."
+            "Writes the selected market only. --market=all writes every "
+            "configured market."
         ),
         notes="Asks for confirmation before writing.",
         examples=(

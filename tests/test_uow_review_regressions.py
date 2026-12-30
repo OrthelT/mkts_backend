@@ -14,10 +14,10 @@ import pandas as pd
 from sqlalchemy import text
 
 from mkts_backend.cli_tools import equiv_manager, fit_update
-from mkts_backend.cli_tools.fit_manager import _plan_succeeded
 from mkts_backend.config.market_context import MarketContext
+from mkts_backend.config.settings_service import SettingsService
 from mkts_backend.db import equiv_handlers
-from mkts_backend.utils.doctrine_update import DoctrineFit, upsert_doctrine_fits
+from mkts_backend.utils.doctrine_update import DoctrineFit
 
 
 def _import_add_watchlist_module():
@@ -74,7 +74,7 @@ class TestFinding2And5DoctrineRemoveFit:
         monkeypatch.setattr("mkts_backend.config.db_config.DatabaseConfig", factory)
         monkeypatch.setattr("mkts_backend.utils.parse_fits.DatabaseConfig", factory)
         monkeypatch.setattr(
-            fit_update, "_configured_market_db_aliases", lambda market_flag=None: ["mkt1"]
+            fit_update, "_configured_market_db_aliases", lambda market=None: ["mkt1"]
         )
 
         fittings_db = factory("fittings")
@@ -131,7 +131,7 @@ class TestFinding2And5DoctrineRemoveFit:
         monkeypatch.setattr("mkts_backend.config.db_config.DatabaseConfig", factory)
         monkeypatch.setattr("mkts_backend.utils.parse_fits.DatabaseConfig", factory)
         monkeypatch.setattr(
-            fit_update, "_configured_market_db_aliases", lambda market_flag=None: ["mkt1"]
+            fit_update, "_configured_market_db_aliases", lambda market=None: ["mkt1"]
         )
 
         fittings_db = factory("fittings")
@@ -288,7 +288,7 @@ class TestFinding3LaterMarketExceptionDoesNotSkipEarlierPushes:
 
         monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
         monkeypatch.setattr(
-            fit_update, "_configured_market_db_aliases", lambda market_flag=None: ["mkt_a", "mkt_b"]
+            fit_update, "_configured_market_db_aliases", lambda market=None: ["mkt_a", "mkt_b"]
         )
 
         # update_friendly_name_command: mkt_a succeeds, mkt_b raises
@@ -389,7 +389,7 @@ class TestFinding6PromptCreateDoctrineExistingName:
         monkeypatch.setattr(fit_update, "DatabaseConfig", lambda *a, **k: fittings_db)
         monkeypatch.setattr(fit_update, "get_next_doctrine_id", lambda: 43)
         monkeypatch.setattr(fit_update.IntPrompt, "ask", lambda *a, **k: 42)
-        answers = iter(["Wrong Typed Name", "some desc"])
+        answers = iter(["Wrong Typed Name", "some desc", SettingsService().doctrine_owners[0]])
         monkeypatch.setattr(fit_update.Prompt, "ask", lambda *a, **k: next(answers))
 
         doc_id, doc_name, create_args = fit_update._prompt_new_doctrine()
@@ -409,7 +409,7 @@ class TestFinding7DoctrineFitDisposesEngines:
             conn.execute(text(
                 "CREATE TABLE fittings_fitting (id INTEGER PRIMARY KEY, name TEXT, ship_type_id INTEGER)"
             ))
-            conn.execute(text("INSERT INTO fittings_doctrine VALUES (10, 'Alpha')"))
+            conn.execute(text("INSERT INTO fittings_doctrine (id, name) VALUES (10, 'Alpha')"))
             conn.execute(text("INSERT INTO fittings_fitting VALUES (100, 'Rifter Fit', 587)"))
         with sde_db.engine.begin() as conn:
             conn.execute(text("CREATE TABLE sdetypes (typeID INTEGER PRIMARY KEY, typeName TEXT)"))
@@ -428,87 +428,6 @@ class TestFinding7DoctrineFitDisposesEngines:
         assert df.doctrine_name == "Alpha"
         assert df.ship_name == "Rifter"
         assert set(disposed) == {"fittings", "sde"}
-
-
-class TestFinding8PreserveMarketFlagOnUpdate:
-    def test_upsert_doctrine_fits_preserves_existing_flag_when_omitted(
-        self, tmp_path, fake_db_factory
-    ):
-        db = fake_db_factory(tmp_path / "m.db", alias="m")
-        with db.engine.begin() as conn:
-            conn.execute(text(
-                "CREATE TABLE doctrine_fits (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "doctrine_name TEXT, fit_name TEXT, ship_type_id INTEGER, doctrine_id INTEGER, "
-                "fit_id INTEGER, ship_name TEXT, target INTEGER, market_flag TEXT)"
-            ))
-            df = DoctrineFit.from_resolved(
-                doctrine_id=10, fit_id=313, target=100,
-                doctrine_name="Doc", fit_name="Old Fit", ship_type_id=587, ship_name="Rifter",
-            )
-            # Initial insert with explicit deployment flag
-            upsert_doctrine_fits(conn, df, market_flag="deployment")
-            # Subsequent update omitting market_flag (as fit-manager update does)
-            df2 = DoctrineFit.from_resolved(
-                doctrine_id=10, fit_id=313, target=200,
-                doctrine_name="Doc", fit_name="New Fit", ship_type_id=587, ship_name="Rifter",
-            )
-            upsert_doctrine_fits(conn, df2)
-
-            row = conn.execute(
-                text("SELECT fit_name, target, market_flag FROM doctrine_fits WHERE fit_id = 313")
-            ).fetchone()
-            assert row == ("New Fit", 200, "deployment")
-
-            # New row without market_flag still defaults to 'primary'
-            df_new = DoctrineFit.from_resolved(
-                doctrine_id=10, fit_id=314, target=50,
-                doctrine_name="Doc", fit_name="Default Fit", ship_type_id=587, ship_name="Rifter",
-            )
-            upsert_doctrine_fits(conn, df_new)
-            row_new = conn.execute(
-                text("SELECT market_flag FROM doctrine_fits WHERE fit_id = 314")
-            ).fetchone()
-            assert row_new == ("primary",)
-
-
-class TestFinding9HealWorkCounted:
-    def test_heal_if_needed_work_counts_as_updated_and_succeeds(
-        self, tmp_path, monkeypatch, fake_db_factory
-    ):
-        dbs = {}
-
-        def factory(alias=None, market_context=None):
-            key = alias or market_context.database_alias
-            if key not in dbs:
-                dbs[key] = fake_db_factory(tmp_path / f"{key}.db", alias=key)
-            return dbs[key]
-
-        monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
-        monkeypatch.setattr(
-            fit_update, "_configured_market_db_aliases", lambda market_flag=None: ["aliasA"]
-        )
-        monkeypatch.setattr(fit_update, "_flag_to_aliases", lambda flag: {"aliasA"})
-        monkeypatch.setattr(fit_update, "_prepare_watchlist_for_fit", lambda *a, **k: None)
-        monkeypatch.setattr(fit_update, "_apply_step", lambda conn, step_type, p, arg, alias="", fittings_conn=None: True)
-
-        # _plan_market_action emits action="skip" when market_flag == target_market
-        plan = fit_update._plan_market_action(
-            {
-                "doctrine_id": 10, "fit_id": 1, "market_flag": "primary",
-                "doctrine_name": "D", "fit_name": "F", "ship_name": "Rifter",
-                "ship_type_id": 587, "target": 10,
-            },
-            target_market="primary",
-            mode="assign",
-        )
-        assert plan["action"] == "skip"
-
-        result = fit_update._execute_market_plan([plan], db_alias="aliasA")
-
-        assert result["updated"] == 1
-        assert result["skipped"] == 0
-        assert _plan_succeeded(result, "updated") is True
-        assert dbs["aliasA"].pushes == 1
 
 
 class TestFinding10WatchlistPrepInsideUow:
@@ -538,11 +457,7 @@ class TestFinding10WatchlistPrepInsideUow:
 
         monkeypatch.setattr(fit_update, "DatabaseConfig", factory)
         monkeypatch.setattr(
-            fit_update, "_configured_market_db_aliases", lambda market_flag=None: ["aliasA", "aliasB"]
-        )
-        monkeypatch.setattr(
-            fit_update, "_flag_to_aliases",
-            lambda flag: {"aliasA"} if flag == "A" else {"aliasB"},
+            fit_update, "_configured_market_db_aliases", lambda market=None: ["aliasA", "aliasB"]
         )
         monkeypatch.setattr(
             "mkts_backend.utils.db_utils.get_type_info",
@@ -556,27 +471,19 @@ class TestFinding10WatchlistPrepInsideUow:
         )
 
         # aliasA succeeds; aliasB raises a DB error after watchlist prep ran inside uow.tx(aliasB)
-        def fake_apply_step(conn, step_type, p, arg, alias="", fittings_conn=None):
-            if alias == "aliasB":
+        def fake_provision(conn, p, *, fittings_conn):
+            if conn.engine.url.database.endswith("aliasB.db"):
                 raise ConnectionError("bucket failed after watchlist prep")
-            return True
+            return False
 
-        monkeypatch.setattr(fit_update, "_apply_step", fake_apply_step)
+        monkeypatch.setattr(fit_update, "_provision_fit_in_market", fake_provision)
 
-        plans = [
-            {
-                "fit_id": 1, "doctrine_id": 10, "action": "update",
-                "market_flag": "A", "new_flag": "A", "doctrine_name": "D",
-                "ship_type_id": 587,
-            },
-            {
-                "fit_id": 1, "doctrine_id": 10, "action": "update",
-                "market_flag": "B", "new_flag": "B", "doctrine_name": "D",
-                "ship_type_id": 587,
-            },
-        ]
+        plans = [{
+            "fit_id": 1, "doctrine_id": 10, "doctrine_name": "D", "ship_type_id": 587,
+            "mode": "assign", "present": set(), "change": {"aliasA", "aliasB"}, "heal": set(),
+        }]
 
-        result = fit_update._execute_market_plan(plans, db_alias="aliasA")
+        result = fit_update._execute_market_plan(plans)
 
         assert result["bucket_failures"] == 1
         assert dbs["aliasA"].pushes == 1
@@ -649,11 +556,11 @@ class TestFinding10WatchlistPrepInsideUow:
         # Provisioning fails with DB error -> watchlist insert must roll back with it
         monkeypatch.setattr(
             fit_update, "_provision_fit_in_market",
-            lambda conn, p, market_flag, fittings_conn=None: (_ for _ in ()).throw(ConnectionError("outage")),
+            lambda conn, p, *, fittings_conn: (_ for _ in ()).throw(ConnectionError("outage")),
         )
 
         result = fit_update.doctrine_add_fit_command(
-            doctrine_id=10, fit_ids=[1], target=100, market_flag="primary",
+            doctrine_id=10, fit_ids=[1], target=100, market="primary",
             interactive=False, db_alias="aliasA",
         )
 
@@ -726,7 +633,7 @@ class TestDoctrineAddFitNonDbError:
         monkeypatch.setattr(fit_update, "DoctrineFit", _FakeDF)
 
         result = fit_update.doctrine_add_fit_command(
-            doctrine_id=10, fit_ids=[1], target=100, market_flag="primary",
+            doctrine_id=10, fit_ids=[1], target=100, market="primary",
             interactive=False, db_alias="aliasA",
         )
 
@@ -750,7 +657,7 @@ class TestInteractiveAddDefersDoctrineCreation:
                     with db.engine.begin() as conn:
                         conn.execute(text(
                             "CREATE TABLE fittings_doctrine (id INTEGER PRIMARY KEY, name TEXT, "
-                            "icon_url TEXT, description TEXT, created TEXT, last_updated TEXT)"
+                            "icon_url TEXT, description TEXT, created TEXT, last_updated TEXT, owner TEXT NOT NULL DEFAULT 'WC')"
                         ))
                 dbs[key] = db
             return dbs[key]
@@ -761,9 +668,9 @@ class TestInteractiveAddDefersDoctrineCreation:
             "New doctrine ID": 77,
             "New doctrine name": "Typed Doctrine",
             "]Description[": "doctrine desc",
+            "]Owner[": "TEST",
             "Target quantity": 100,
             "Fit ID": 500,
-            "Market assignment": "primary",
             "Proceed with adding": proceed,
         }
 
@@ -789,13 +696,12 @@ class TestInteractiveAddDefersDoctrineCreation:
             ),
         )
         monkeypatch.setattr(fit_update, "update_fit_workflow", lambda **kwargs: None)
-        monkeypatch.setattr(fit_update, "update_fit_market_flag", lambda *a, **k: None)
         monkeypatch.setattr(fit_update, "upsert_lead_ship", lambda *a, **k: False)
         return dbs, factory
 
     def _doctrine_rows(self, factory):
         with factory("fittings").engine.connect() as conn:
-            return conn.execute(text("SELECT id, name FROM fittings_doctrine")).fetchall()
+            return conn.execute(text("SELECT id, name, owner FROM fittings_doctrine")).fetchall()
 
     def test_dry_run_does_not_create_or_push_the_new_doctrine(
         self, tmp_path, monkeypatch, fake_db_factory
@@ -803,7 +709,7 @@ class TestInteractiveAddDefersDoctrineCreation:
         dbs, factory = self._setup(tmp_path, monkeypatch, fake_db_factory)
 
         result = fit_update.interactive_add_fit(
-            fit_file="fit.txt", dry_run=True, target_alias="aliasA", market_flag="primary"
+            fit_file="fit.txt", dry_run=True, target_alias="aliasA", market="primary"
         )
 
         assert result is True
@@ -816,7 +722,7 @@ class TestInteractiveAddDefersDoctrineCreation:
         dbs, factory = self._setup(tmp_path, monkeypatch, fake_db_factory, proceed=False)
 
         result = fit_update.interactive_add_fit(
-            fit_file="fit.txt", target_alias="aliasA", market_flag="primary"
+            fit_file="fit.txt", target_alias="aliasA", market="primary"
         )
 
         assert result is False
@@ -829,9 +735,9 @@ class TestInteractiveAddDefersDoctrineCreation:
         dbs, factory = self._setup(tmp_path, monkeypatch, fake_db_factory)
 
         result = fit_update.interactive_add_fit(
-            fit_file="fit.txt", target_alias="aliasA", market_flag="primary"
+            fit_file="fit.txt", target_alias="aliasA", market="primary"
         )
 
         assert result is True
-        assert [tuple(r) for r in self._doctrine_rows(factory)] == [(77, "Typed Doctrine")]
+        assert [tuple(r) for r in self._doctrine_rows(factory)] == [(77, "Typed Doctrine", "TEST")]
         assert dbs["fittings"].pushes == 1

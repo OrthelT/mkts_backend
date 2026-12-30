@@ -1,63 +1,10 @@
 """Regression locks for fixes landed in PR #27 (fit-update cleanup).
 
 These tests cover contracts introduced by the fix round:
-- ``_require_single_context`` rejects simultaneous conn= + engine=
-- ``_execute_market_plan`` aborts cleanly when no markets are configured
 - the ``fit-manager`` handler defaults to 'primary' and warns in non-TTY sessions
 """
 from unittest.mock import patch
 
-
-from mkts_backend.cli_tools import fit_update
-
-
-class TestFlagToAliasesShim:
-    """market3 is shimmed to primary; all/both cover every configured market."""
-
-    def _aliases(self):
-        from mkts_backend.config.market_context import MarketContext
-        return {
-            m: MarketContext.from_settings(m).database_alias
-            for m in ("primary", "deployment", "market3")
-        }
-
-    def test_primary_includes_market3_shim(self):
-        a = self._aliases()
-        result = fit_update._flag_to_aliases("primary")
-        assert a["primary"] in result
-        assert a["market3"] in result          # shim: market3 mirrors primary
-        assert a["deployment"] not in result
-
-    def test_deployment_is_isolated(self):
-        a = self._aliases()
-        assert fit_update._flag_to_aliases("deployment") == {a["deployment"]}
-
-    def test_all_and_both_cover_every_market(self):
-        expected = set(self._aliases().values())
-        assert fit_update._flag_to_aliases("all") == expected
-        assert fit_update._flag_to_aliases("both") == expected
-
-    def test_unknown_flag_is_empty(self):
-        assert fit_update._flag_to_aliases("bogus") == set()
-
-
-class TestExecuteMarketPlanZeroAliasGuard:
-    def test_aborts_with_skipped_count_when_no_markets_configured(self, capsys):
-        plans = [
-            {"fit_id": 1, "doctrine_id": 10, "action": "update",
-             "market_flag": "primary", "new_flag": "both"},
-            {"fit_id": 2, "doctrine_id": 10, "action": "remove"},
-        ]
-        with patch.object(fit_update, "_configured_market_db_aliases", return_value=[]):
-            result = fit_update._execute_market_plan(plans, db_alias="wcmkt")
-        assert result == {"updated": 0, "deleted": 0, "skipped": 2, "step_failures": 0}
-        captured = capsys.readouterr().out
-        assert "no markets configured" in captured.lower()
-
-    def test_empty_plan_list_still_returns_counters_shape(self):
-        with patch.object(fit_update, "_configured_market_db_aliases", return_value=[]):
-            result = fit_update._execute_market_plan([], db_alias="wcmkt")
-        assert result == {"updated": 0, "deleted": 0, "skipped": 0, "step_failures": 0}
 
 
 class TestFitUpdateDispatcherNonTtyFallback:
@@ -108,4 +55,4 @@ class TestFitUpdateDispatcherNonTtyFallback:
                     "all",
                 )
 
-            assert spy.call_args.kwargs["market_flag"] == "all", f"flag={flag}"
+            assert spy.call_args.kwargs["market"] == "all", f"flag={flag}"

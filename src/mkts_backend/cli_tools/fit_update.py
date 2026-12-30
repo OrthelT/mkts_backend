@@ -2165,7 +2165,8 @@ def update_target_command(
                     upsert_ship_target(conn, fit_id, fit_name, ship_id, ship_name, target)
 
                 console.print(
-                    f"[green]Updated target for fit {fit_id} from [yellow]{existing_target}[/yellow] "
+                    f"[green]Updated target for fit {fit_id}: {escape(str(ship_name))} - "
+                    f"{escape(str(fit_name))} from [yellow]{existing_target}[/yellow] "
                     f"to [yellow]{target}[/yellow] for {alias}[/green]"
                 )
             except Exception as e:

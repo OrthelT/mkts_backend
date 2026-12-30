@@ -5,7 +5,7 @@ the shared data current; check their YAML files when changing schedules or secre
 
 | Workflow | Current schedule (UTC) | Job |
 |---|---|---|
-| [Market collection](../.github/workflows/market-data-collection.yml) | Hourly, at minute 20 | One collection job per primary, deployment, and market3 |
+| [Market collection](../.github/workflows/market-data-collection.yml) | Every 30 minutes, at minutes 15 and 45 (temporary; normally hourly at minute 20) | One collection job per primary, deployment, and market3 |
 | [Builder costs](../.github/workflows/builder-costs-collection.yml) | Daily, 06:45 | Refresh shared manufacturing estimates |
 | [Tests](../.github/workflows/tests.yml) | Pushes and pull requests | Run `uv run pytest -q` |
 

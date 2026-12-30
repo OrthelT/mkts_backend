@@ -12,6 +12,9 @@ Expected behavior:
 """
 from unittest.mock import patch
 
+import pytest
+from rich.text import Text
+
 from mkts_backend.cli_tools.command_registry import get_registry
 
 
@@ -19,6 +22,16 @@ def _fit_update_handler():
     entry = get_registry().resolve("fit-manager")
     assert entry is not None
     return entry.handler
+
+
+@pytest.fixture(autouse=True)
+def fit_info():
+    """Keep the prompt's name lookup off the real fittings/SDE replicas."""
+    with patch(
+        "mkts_backend.cli_tools.fit_update.get_fit_info",
+        return_value={"ship_name": "Hurricane", "fit_name": "[WC] Arty"},
+    ) as lookup:
+        yield lookup
 
 
 class TestUpdateTargetMissingTarget:
@@ -87,3 +100,26 @@ class TestUpdateTargetConfirmation:
         spy.assert_called_once()
         assert spy.call_args.args[1] == 50
         assert result is True
+
+    def _prompt_text(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("mkts_backend.cli_tools.fit_update.Confirm.ask",
+                   return_value=False) as confirm:
+            _fit_update_handler()(
+                ["update-target", "--fit-id=139", "--target=50",
+                 "--market=primary"],
+                "primary",
+            )
+        return Text.from_markup(confirm.call_args.args[0]).plain
+
+    def test_confirmation_names_ship_and_fit(self):
+        assert self._prompt_text() == (
+            "Update target for fit 139: Hurricane - [WC] Arty to 50?"
+        )
+
+    @pytest.mark.parametrize("outcome", [
+        {"return_value": None}, {"side_effect": RuntimeError("no replica")},
+    ])
+    def test_confirmation_falls_back_to_id(self, fit_info, outcome):
+        fit_info.configure_mock(**outcome)
+        assert self._prompt_text() == "Update target for fit 139 to 50?"

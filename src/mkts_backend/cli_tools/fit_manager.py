@@ -27,6 +27,7 @@ from mkts_backend.cli_tools.prompter import get_multiline_input
 from mkts_backend.config.logging_config import configure_logging
 from mkts_backend.db.unit_of_work import ReplicaUnitOfWork
 from mkts_backend.utils.parse_fits import parse_fit_metadata, update_fit_workflow
+from rich.markup import escape
 from rich.prompt import Confirm, IntPrompt
 
 logger = configure_logging(__name__)
@@ -372,6 +373,25 @@ def _run_unassign_market(inv: Invocation) -> bool:
     return _plan_succeeded(result, "updated", "deleted")
 
 
+def _describe_fit(fit_id: int) -> str:
+    """Fit id with ship and fit name, as Rich markup for a prompt.
+
+    Falls back to the bare id: a failed display lookup must not block a write
+    that does not depend on it.
+    """
+    try:
+        info = fit_update.get_fit_info(fit_id)
+    except Exception:
+        logger.exception(f"Could not look up names for fit {fit_id}")
+        info = None
+    if not info:
+        return f"fit {fit_id}"
+    return (
+        f"fit {fit_id}: [cyan]{escape(info['ship_name'])}[/cyan] - "
+        f"[cyan]{escape(info['fit_name'])}[/cyan]"
+    )
+
+
 def _run_update_target(inv: Invocation) -> bool:
     fit_id = _single_fit_id(inv)
     if fit_id is None:
@@ -384,7 +404,7 @@ def _run_update_target(inv: Invocation) -> bool:
             return _fail("update-target requires --target=<qty>")
         target = IntPrompt.ask("[bold]Target quantity[/bold]")
     if interactive_tty and not Confirm.ask(
-        f"Update target for fit {fit_id} to [yellow]{target}[/yellow]?"
+        f"Update target for {_describe_fit(fit_id)} to [yellow]{target}[/yellow]?"
     ):
         print("Aborted: target unchanged")
         return False

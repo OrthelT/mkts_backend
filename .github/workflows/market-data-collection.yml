@@ -2,8 +2,14 @@ name: Market Data Collection
 
 on:
   schedule:
-    # Run every hour without flags
-    - cron: '20 */1 * * *'
+    # ORIGINAL SCHEDULE: hourly. To restore, uncomment it and delete the
+    # temporary block below.
+    # - cron: '20 */1 * * *'
+    #
+    # TEMPORARY: every 30 minutes. These minutes keep runs out of EVE's daily
+    # downtime (11:00-11:15 UTC), allowing for GitHub's usual late starts.
+    - cron: '15 * * * *'
+    - cron: '45 * * * *'
 
   workflow_dispatch: # Allow manual triggering
     inputs:
@@ -26,6 +32,12 @@ on:
 jobs:
   collect-market-data:
     runs-on: ubuntu-latest
+    # One run at a time per market. Two overlapping runs restore the same replica
+    # snapshot, and the second push silently drops writes the first one's change
+    # ids already cover.
+    concurrency:
+      group: market-data-${{ matrix.market }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -225,8 +237,8 @@ jobs:
         HISTORY_FLAG=""
         if [ "${{ github.event.inputs.include_history }}" = "true" ]; then
           HISTORY_FLAG="--history"
-        elif [ "$(date -u +%H)" = "12" ]; then
-          # Run with --history flag at 12:00 UTC
+        elif [ "$(date -u +%H)" = "12" ] && [ "${{ github.event.schedule }}" != "45 * * * *" ]; then
+          # Run with --history flag once a day, in the 12:15 UTC run
           HISTORY_FLAG="--history"
         fi
         echo "Running: uv run mkts-backend update-markets --market=${{ matrix.market }} $HISTORY_FLAG"

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -766,7 +766,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/c9/60/f81b9440107ac22cd
 
 [[package]]
 name = "mkts-backend"
-version = "0.2.3"
+version = "0.2.4"
 source = { editable = "." }
 dependencies = [
     { name = "aiolimiter" },
@@ -1173,17 +1173,17 @@ wheels = [
 
 [[package]]
 name = "pyturso"
-version = "0.7.2"
+version = "0.8.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/00/b92f81e67af1e1d0ee59b1462cbb5de21339e637ca415f9ebbd0ca8ab6fb/pyturso-0.7.2.tar.gz", hash = "sha256:4d912f53338af195c3bc343b02c4450ae1a0be9892835aa7f962ec49b730ef9f", size = 2859978, upload-time = "2026-07-30T13:49:20.479Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/fb/6e3ca35279c8e20a323af7712d11bbd602ebea324ed5ec034bde381be38c/pyturso-0.8.4.tar.gz", hash = "sha256:eb0844f6b22113912e1f74cc6614bda5906a256ab2050830c226d536e79ab6ab", size = 3326652, upload-time = "2026-11-20T09:22:17.635Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f4/5a/e1cdc67f3d7d7883207a0626a7baa4ed8379fb284506b3ed76e8c9a814d9/pyturso-0.7.2-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:5399a4f500733bac23ccb89398fd0f6003e272a760dcb677a785ac2d32e69e20", size = 8789891, upload-time = "2026-07-30T13:49:09.746Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/66/c2b259b658df748580aa81cb3da2cca654815b3458d30e9a9a06beefd0c9/pyturso-0.7.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:ccae747300b7cc7f3e815dbbce3ca66bca489c9ab81e5f4bc9e3ac973a59501b", size = 7793367, upload-time = "2026-07-30T13:49:12.396Z" },
-    { url = "https://files.pythonhosted.org/packages/60/a2/56b941cdde449c221b9b5bcf76807eba9dd8cb640d3798951449367b2711/pyturso-0.7.2-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:76df85d56c485ff170542321a20fd73a72c6995264753c39952fe482d778de08", size = 26032040, upload-time = "2026-07-30T13:49:14.809Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/46/33c1b5b5ef2074bcca64107c4082fe7a775119e084e6ee65ffc53b2caa71/pyturso-0.7.2-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e324ccdf1b9d718abbb26a789ba061d554bb8a7c3fca162fdafdb398dee10aeb", size = 26555827, upload-time = "2026-07-30T13:49:17.578Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/dc/7a60e3660541363134e440739b3f0dbf10203e06f196079854d4ed5633ee/pyturso-0.8.4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:3edf4e0a8cb367ce59b2854b2a31cb9e593e35819f5783342d6832f2807b7b75", size = 9420086, upload-time = "2026-11-20T09:22:09.424Z" },
+    { url = "https://files.pythonhosted.org/packages/67/57/fc78684370597016827a2b59d5f9dfbf492421139573af3b8e5245537e62/pyturso-0.8.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:e36d29e52528d3cde99aab13d6f25132d1025d75d144a72096b3dd8476c59fd2", size = 8252383, upload-time = "2026-11-20T09:22:11.577Z" },
+    { url = "https://files.pythonhosted.org/packages/20/68/481849eaf7b3deed493776a8e4d5eecdeb7db8b5576d2da165b177e3c6f7/pyturso-0.8.4-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:91c84f0d7152aaaef38276ef5529a71d22e8770aa414f84e0318c6e64b27066d", size = 27664791, upload-time = "2026-11-20T09:22:13.232Z" },
+    { url = "https://files.pythonhosted.org/packages/79/af/b083137b8b07d307abe8a8f79595f6e6559d8cbbbc0c3a573a50508562c2/pyturso-0.8.4-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:a4aca3cca9b83696ba850db2be4e081809d58f59bf2ac99e7926a684455869a6", size = 28123311, upload-time = "2026-11-20T09:22:15.684Z" },
 ]
 
 [[package]]

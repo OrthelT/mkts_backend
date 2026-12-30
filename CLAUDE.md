@@ -261,7 +261,7 @@ low-level helpers in `utils/doctrine_update.py` take a plain SQLAlchemy `conn`.
 
 **Convergence when a push is skipped or fails:** a stranded write sits in the
 local CDC queue until some later command pushes that alias. Market databases
-converge on the hourly market-data workflow and `buildcost` on the daily
+converge on the scheduled market-data workflow and `buildcost` on the daily
 builder-costs workflow, but **`fittings` has no scheduled push** — a stranded
 fittings write converges only on the next manual fit command that pushes that
 alias.
@@ -347,6 +347,7 @@ process_market_orders (cli.py)
 ### Key Implementation Details
 
 - **Headers:** `ESIConfig.headers` provides base headers (auth, user-agent, etc.) without `If-None-Match`. The `fetch_market_orders` loop manages `If-None-Match` per-page, setting it from `page_etags` or removing it for fresh requests.
+- **Retries:** `_get_orders_page` retries each page on timeouts, dropped connections, and 502/503/504, waiting `ORDERS_RETRY_DELAYS` between attempts. Other statuses are not retried. When the retries run out the exception propagates; `run_market_update()` logs it, continues with the next market, and returns `False` (exit status 1).
 - **User-Agent:** Loaded from `settings.toml` (`[esi] user_agent`), never hard-coded.
 - **Mixed responses:** If some pages return 304 and others 200, page boundaries may have shifted (ESI rebalances pages). The function discards partial results and re-fetches all pages without etags to get a consistent dataset. A `_clean_retry` flag prevents infinite recursion.
 - **Cache read/write engines:** Both `load_orders_cache` and `save_orders_cache` use `db.engine` (the local pyturso replica). Cache rows travel to Turso with the pipeline's `push()`. A failed push can leave both data and cache changes pending locally; do not assume a subsequent local run will re-fetch them.
@@ -395,7 +396,7 @@ key raises a `KeyError` naming the section rather than falling back to a silent
 default. Read at access time, so a change takes effect on the next run with no
 code edit. Fractional hours are allowed (`0.5` = 30 minutes).
 
-The market workflow currently runs hourly. Cache reuse still depends on each
+The market workflow currently runs every 30 minutes. Cache reuse still depends on each
 market's successful write timestamp and the configured TTL, not the schedule alone.
 
 ### Related Files
@@ -419,7 +420,8 @@ For writer changes, also inspect/run relevant `test_management_push.py`,
 Use temporary SQLite fixtures or `FakeDatabaseConfig` to exercise transactions
 and assert push/pull behavior without touching production.
 
-The market Actions workflow currently runs hourly at minute 20 UTC; builder
+The market Actions workflow temporarily runs every 30 minutes, at minutes 15 and
+45 UTC (normally hourly at minute 20); builder
 costs run daily at 06:45 UTC. Read `.github/workflows/` for authoritative schedules,
 secret mappings, and per-run replica cache ownership. Never reuse a cache key
 that restores a replica older than its last push.

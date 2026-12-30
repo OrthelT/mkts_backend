@@ -2,7 +2,7 @@
 # This file configures the market data collection system for multiple markets.
 
 [esi]
-user_agent = "wcmkts_backend/0.1.3, orthel.toralen@gmail.com, (https://github.com/OrthelT/wcmkts_backend)"
+user_agent = "wcmkts_backend/0.2.4, orthel.toralen@gmail.com, (https://github.com/OrthelT/wcmkts_backend)"
 compatibility_date = "2026-06-09"
 
 [jita]

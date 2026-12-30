@@ -347,6 +347,7 @@ process_market_orders (cli.py)
 ### Key Implementation Details
 
 - **Headers:** `ESIConfig.headers` provides base headers (auth, user-agent, etc.) without `If-None-Match`. The `fetch_market_orders` loop manages `If-None-Match` per-page, setting it from `page_etags` or removing it for fresh requests.
+- **Retries:** `_get_orders_page` retries each page on timeouts, dropped connections, and 502/503/504, waiting `ORDERS_RETRY_DELAYS` between attempts. Other statuses are not retried. When the retries run out the exception propagates; `run_market_update()` logs it, continues with the next market, and returns `False` (exit status 1).
 - **User-Agent:** Loaded from `settings.toml` (`[esi] user_agent`), never hard-coded.
 - **Mixed responses:** If some pages return 304 and others 200, page boundaries may have shifted (ESI rebalances pages). The function discards partial results and re-fetches all pages without etags to get a consistent dataset. A `_clean_retry` flag prevents infinite recursion.
 - **Cache read/write engines:** Both `load_orders_cache` and `save_orders_cache` use `db.engine` (the local pyturso replica). Cache rows travel to Turso with the pipeline's `push()`. A failed push can leave both data and cache changes pending locally; do not assume a subsequent local run will re-fetch them.

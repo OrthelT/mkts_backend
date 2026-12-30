@@ -395,12 +395,15 @@ def update_google_sheets(market_ctx: MarketContext) -> None:
 def _run_market_pipeline(
     market_ctx: MarketContext,
     history: bool = False,
-) -> None:
+) -> bool:
     """Run the full market data pipeline for a single market.
 
     Args:
         market_ctx: The market context to process.
         history: Whether to include historical data processing.
+
+    Returns:
+        False if a required step failed; the market's changes are then not pushed.
     """
     logger.info("=" * 80)
     logger.info(f"Processing market: {market_ctx.name} ({market_ctx.alias})")
@@ -427,7 +430,7 @@ def _run_market_pipeline(
         logger.debug("Market orders updated")
     else:
         logger.error("Failed to update market orders")
-        exit()
+        return False
 
     logger.info("=" * 80)
 
@@ -438,7 +441,7 @@ def _run_market_pipeline(
         logger.debug(f"Watchlist found: {len(watchlist)} items")
     else:
         logger.error("No watchlist found. Unable to proceed further.")
-        exit()
+        return False
 
     # Process history
     if history:
@@ -457,14 +460,14 @@ def _run_market_pipeline(
         logger.debug("Market stats updated")
     else:
         logger.error("Failed to update market stats")
-        exit()
+        return False
 
     status = process_doctrine_stats(market_ctx=market_ctx)
     if status:
         logger.debug("Doctrines updated")
     else:
         logger.error("Failed to update doctrines")
-        exit()
+        return False
 
     process_doctrine_names(market_ctx)
 
@@ -472,13 +475,15 @@ def _run_market_pipeline(
     db.push()
 
     update_google_sheets(market_ctx)
+    return True
 
 
 def run_market_update(history: bool = False, market_alias: str = "all") -> bool:
     """Run the full market-data update pipeline for one or all markets.
 
     Handles env validation, DB init, Jita-price fetch, and per-market pipeline.
-    Returns True on success; exits non-zero on setup failures.
+    Returns True when every market succeeded. A failed market is logged and the
+    remaining markets still run. Exits non-zero on setup failures.
     """
     from mkts_backend.cli_tools.market_args import expand_market_alias
 
@@ -540,16 +545,29 @@ def run_market_update(history: bool = False, market_alias: str = "all") -> bool:
             "Jita price update failed; downstream stats will lack Jita comparisons"
         )
 
+    failed = []
     for market_ctx in all_contexts:
-        _run_market_pipeline(market_ctx, history=history)
+        # One market's failure must not stop the markets after it.
+        try:
+            ok = _run_market_pipeline(market_ctx, history=history)
+        except Exception:
+            logger.exception(f"Market update failed for {market_ctx.alias}")
+            ok = False
+        if not ok:
+            failed.append(market_ctx.alias)
 
     logger.info("=" * 80)
     label = " + ".join(market_aliases)
-    logger.info(
-        f"Market job complete for {label} in {time.perf_counter() - start_time:.1f}s"
-    )
+    elapsed = time.perf_counter() - start_time
+    if failed:
+        logger.error(
+            f"Market job for {label} finished in {elapsed:.1f}s; "
+            f"failed: {', '.join(failed)}"
+        )
+    else:
+        logger.info(f"Market job complete for {label} in {elapsed:.1f}s")
     logger.info("=" * 80)
-    return True
+    return not failed
 
 
 def main() -> None:

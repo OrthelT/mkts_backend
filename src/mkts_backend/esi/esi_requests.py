@@ -20,6 +20,12 @@ _USER_AGENT = SettingsService().esi_user_agent
 # Set MKTS_QUIET=1 in CI/GitHub Actions to disable progress output.
 QUIET = os.environ.get("MKTS_QUIET", "0") == "1"
 
+# (connect, read) seconds for one market-order page request.
+ORDERS_TIMEOUT = (10, 30)
+# Seconds to wait before each retry of a market-order page.
+ORDERS_RETRY_DELAYS = (2, 5, 15)
+RETRY_STATUSES = frozenset({502, 503, 504})
+
 
 class MarketOrderRow(TypedDict, total=False):
     order_id: int
@@ -46,6 +52,34 @@ class FetchMarketOrdersSuccess(TypedDict):
 FetchMarketOrdersResult = FetchMarketOrdersSuccess | FetchMarketOrdersUnchanged
 
 
+def _get_orders_page(url: str, headers: dict, page: int) -> requests.Response:
+    """GET one page of market orders, retrying timeouts, dropped connections, and 502/503/504.
+
+    After the last retry the exception is raised, or the error response is
+    returned for the caller's ``raise_for_status()``.
+    """
+    # The trailing None marks the last attempt.
+    for retry, delay in enumerate((*ORDERS_RETRY_DELAYS, None), start=1):
+        try:
+            response = requests.get(
+                url, headers=headers, params={"page": str(page)}, timeout=ORDERS_TIMEOUT
+            )
+            if response.status_code not in RETRY_STATUSES or delay is None:
+                return response
+            reason = f"HTTP {response.status_code}"
+        # A read that stalls mid-body is raised as ConnectionError, not Timeout.
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            if delay is None:
+                raise
+            reason = type(e).__name__
+        logger.warning(
+            f"Market orders page {page}: {reason}; "
+            f"retry {retry}/{len(ORDERS_RETRY_DELAYS)} in {delay}s"
+        )
+        time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def fetch_market_orders(
     esi: ESIConfig,
     order_type: str = "all",
@@ -59,6 +93,8 @@ def fetch_market_orders(
         {"status": 200, "data": [...], "page_etags": {1: "etag", ...}, "expires": "..."}
         {"status": 304}  — all pages unchanged
         None on fatal error
+
+    Raises ``requests`` exceptions when a page still fails after its retries.
     """
     logger.info("Fetching market orders")
     page = 1
@@ -86,8 +122,6 @@ def fetch_market_orders(
             f"NEW REQUEST: request_count: {request_count}, page: {page}, max_pages: {max_pages}"
         )
 
-        querystring = {"page": str(page)}
-
         # Add per-page etag if available
         page_headers = dict(headers)
         if page_etags and page in page_etags:
@@ -99,9 +133,7 @@ def fetch_market_orders(
             logger.debug(f"Page {page} request: no etag (fresh request)")
 
         logger.debug(f"Page {page} request headers: {page_headers}")
-        response = requests.get(
-            url, headers=page_headers, params=querystring, timeout=10
-        )
+        response = _get_orders_page(url, page_headers, page)
         logger.debug(
             f"Page {page} response: status={response.status_code}, "
             f"ETag={response.headers.get('ETag')}, "
@@ -134,9 +166,7 @@ def fetch_market_orders(
             except requests.exceptions.JSONDecodeError:
                 logger.warning(f"Malformed JSON on page {page}, retrying once...")
                 time.sleep(1)
-                response = requests.get(
-                    url, headers=page_headers, params=querystring, timeout=10
-                )
+                response = _get_orders_page(url, page_headers, page)
                 response.raise_for_status()
                 data = response.json()
                 # Capture etag from retry too

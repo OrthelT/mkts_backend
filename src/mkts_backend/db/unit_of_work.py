@@ -10,7 +10,7 @@ pushing in one place:
             ensure_doctrine_link(doctrine_id, fit_id, conn=conn)
         for alias in target_aliases:
             with uow.tx(alias) as conn:
-                upsert_doctrine_fits(conn, doctrine_fit, market_flag=market_flag)
+                upsert_doctrine_fits(conn, doctrine_fit)
 
 Guarantees:
 - Each canonical database alias (``db.alias``) is opened at most once per unit

@@ -14,6 +14,7 @@ from sqlalchemy import bindparam, text
 
 from mkts_backend.config import DatabaseConfig
 from mkts_backend.config.logging_config import configure_logging
+from mkts_backend.config.settings_service import SettingsService
 from mkts_backend.db.unit_of_work import ReplicaUnitOfWork
 from mkts_backend.utils.db_utils import add_missing_items_to_watchlist
 from mkts_backend.utils.doctrine_update import (
@@ -52,6 +53,7 @@ class FitMetadata:
     target: int
     ship_type_id: Optional[int] = None
     ship_name: Optional[str] = None
+    owner: Optional[str] = None  # owner of a doctrine this fit creates
     last_updated: str = field(init=False)
     doctrine_ids: List[int] = field(init=False)
 
@@ -164,15 +166,31 @@ def parse_eft_fit_file(fit_file: str, fit_id: int, sde_engine) -> FitParseResult
     )
 
 
+def resolve_doctrine_owner(owner: Optional[str]) -> str:
+    """Return ``owner`` as spelled in ``[doctrines] owners``; ``None`` is the default owner."""
+    owners = SettingsService().doctrine_owners
+    if owner is None:
+        return owners[0]
+    for configured in owners:
+        if configured.lower() == owner.strip().lower():
+            return configured
+    raise ValueError(f"Unknown doctrine owner '{owner}'. Configured owners: {', '.join(owners)}")
+
+
 def create_doctrine(
     doctrine_id: int,
     name: str,
     description: str = "",
     icon_url: str = "",
+    owner: Optional[str] = None,
     *,
     conn=None,
 ) -> bool:
-    """Create a new doctrine in ``fittings_doctrine``. Returns False if it already exists."""
+    """Create a new doctrine in ``fittings_doctrine``. Returns False if it already exists.
+
+    ``owner`` must be one of ``[doctrines] owners``; ``None`` is the default owner.
+    """
+    owner = resolve_doctrine_owner(owner)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with _fittings_conn(conn, write=True) as c:
         existing = c.execute(
@@ -186,8 +204,8 @@ def create_doctrine(
         c.execute(
             text(
                 """
-                INSERT INTO fittings_doctrine (id, name, icon_url, description, created, last_updated)
-                VALUES (:id, :name, :icon_url, :description, :created, :last_updated)
+                INSERT INTO fittings_doctrine (id, name, icon_url, description, created, last_updated, owner)
+                VALUES (:id, :name, :icon_url, :description, :created, :last_updated, :owner)
                 """
             ),
             {
@@ -197,9 +215,10 @@ def create_doctrine(
                 "description": description,
                 "created": now,
                 "last_updated": now,
+                "owner": owner,
             },
         )
-    logger.info(f"Created doctrine {doctrine_id}: {name}")
+    logger.info(f"Created doctrine {doctrine_id}: {name} (owner {owner})")
     return True
 
 
@@ -568,7 +587,6 @@ def update_fit_workflow(
     target_aliases: Optional[List[str]] = None,
     metadata_override: Optional[Dict] = None,
     uow: Optional[ReplicaUnitOfWork] = None,
-    market_flag: Optional[str] = None,
 ):
     """End-to-end update for a fit across shared ``fittings`` and target market(s).
 
@@ -640,6 +658,7 @@ def update_fit_workflow(
                     doctrine_id=doctrine_id,
                     name=metadata.name,
                     description=metadata.description,
+                    owner=metadata.owner,
                     conn=fconn,
                 )
                 add_doctrine_to_watch(doctrine_id, conn=fconn)
@@ -657,7 +676,7 @@ def update_fit_workflow(
             try:
                 with uow.tx(alias) as mconn:
                     for doctrine_fit in doctrine_fits:
-                        upsert_doctrine_fits(mconn, doctrine_fit, market_flag=market_flag)
+                        upsert_doctrine_fits(mconn, doctrine_fit)
                         upsert_doctrine_map(mconn, doctrine_fit.doctrine_id, doctrine_fit.fit_id)
 
                     upsert_ship_target(

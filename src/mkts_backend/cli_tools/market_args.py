@@ -48,22 +48,23 @@ def resolve_market_alias(args: list[str]) -> str | None:
 def resolve_market_alias_interactive(default: str = DEFAULT_MARKET_ALIAS) -> str:
     """Prompt the user to pick a market alias when the current choice is ambiguous.
 
-    Returns one of ``primary`` / ``deployment`` / ``all``. In non-TTY
-    sessions returns ``default`` without prompting so scripts keep working.
+    Returns a configured market or ``all``. In non-TTY sessions returns
+    ``default`` without prompting so scripts keep working.
     """
     if not sys.stdin.isatty():
         return default
     from rich.console import Console
     from rich.prompt import Prompt
 
+    options = [*_ALL_MARKETS, ALL_MARKETS_ALIAS]
     console = Console()
     console.print("\n[yellow]This command needs a specific market — pick one:[/yellow]")
-    console.print("  1) primary")
-    console.print("  2) deployment")
-    console.print("  3) all")
-    default_choice = {"primary": "1", "deployment": "2", "all": "3"}.get(default, "1")
-    choice = Prompt.ask("Choice", choices=["1", "2", "3"], default=default_choice)
-    return {"1": "primary", "2": "deployment", "3": ALL_MARKETS_ALIAS}[choice]
+    for number, option in enumerate(options, start=1):
+        console.print(f"  {number}) {option}")
+    choices = [str(number) for number in range(1, len(options) + 1)]
+    default_choice = str(options.index(default) + 1) if default in options else "1"
+    choice = Prompt.ask("Choice", choices=choices, default=default_choice)
+    return options[int(choice) - 1]
 
 
 def parse_market_args(args: list[str], default: str = "primary") -> str:

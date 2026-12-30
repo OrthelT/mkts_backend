@@ -170,20 +170,21 @@ with an error, so a typo cannot be silently ignored.
 | `list-fits` | List the fits tracked in a market | Reads one market |
 | `create-doctrine` | Create a new doctrine | None (shared fittings database) |
 | `rename-doctrine` | Change a doctrine's name | Shared fittings database and every market |
-| `list-doctrines` | List the doctrines assigned to a market | Reads one market |
+| `set-doctrine-owner` | Record a doctrine's owner | None (shared fittings database) |
+| `list-doctrines` | List the doctrines in a market | Reads one market |
 | `doctrine-add-fit` | Link existing fits to a doctrine | Selected market; `all` for every market |
 | `doctrine-remove-fit` | Unlink fits from a doctrine | One market |
-| `assign-market` | Set which markets stock a fit or doctrine | `primary` (with market3), `deployment`, or `all` |
-| `unassign-market` | Remove a fit or doctrine from a market | `primary` (with market3), `deployment`, or `all` |
-| `update-target` | Set the target quantity for a fit | Selected market; `primary` also writes market3 |
+| `assign-market` | Add a fit or doctrine to a market | Selected market; `all` for every market |
+| `unassign-market` | Remove a fit or doctrine from a market | Selected market; `all` for every market |
+| `update-target` | Set the target quantity for a fit | Selected market; `all` for every market |
 | `update-lead-ship` | Set the lead ship shown for a doctrine | Selected market; `all` for every market |
 | `update-friendly-name` | Set the short display name for a doctrine | Every market |
 | `populate-friendly-names` | Set display names in bulk from a JSON file | Every market |
 
 Subcommands that take a market ask which one to use when you leave out
 `--market` in a terminal. `update`, `create-doctrine`, `rename-doctrine`,
-`update-friendly-name`, and `populate-friendly-names` take no market option
-and reject one.
+`set-doctrine-owner`, `update-friendly-name`, and `populate-friendly-names`
+take no market option and reject one.
 
 ### Adding and updating fits
 
@@ -214,6 +215,9 @@ Enter** to submit. This differs from `fitcheck --paste`.
 }
 ```
 
+A `doctrine_id` that does not exist yet is created with the fit's name and the
+default owner. Add `"owner": "TEST"` to the file to give it another owner.
+
 `update` replaces a fit's items in **every market where the fit already
 exists** and keeps its stored name, doctrines, and target. Add `--meta-file` to
 replace those too. Add `--no-clear` to keep items that the new fit no longer
@@ -225,6 +229,7 @@ lists. `update` fails for a fit that no market tracks; use `add` for that.
 ```bash
 uv run mkts-backend fit-manager create-doctrine
 uv run mkts-backend fit-manager rename-doctrine --doctrine-id=21 --name="WC Hurricanes"
+uv run mkts-backend fit-manager set-doctrine-owner --doctrine-id=21 --owner=TEST
 uv run mkts-backend fit-manager doctrine-add-fit --fit-id=313,314,315 --market=primary
 uv run mkts-backend fit-manager doctrine-remove-fit --doctrine-id=21 --fit-id=313 --market=primary
 ```
@@ -238,6 +243,12 @@ The fittings database holds each doctrine's name, and every market stores a
 copy. Use `rename-doctrine` to change a name: it updates the fittings database
 and the copy in every market. A name changed any other way in a market is
 replaced by the fittings name on the next market update.
+
+Every doctrine has one owner. The owner is a record kept on the doctrine in the
+fittings database; reports and the website do not use it. The owners are listed
+in `settings.toml` under `[doctrines] owners`; the first one is the default.
+`create-doctrine` and `add --interactive` ask for the owner of a new doctrine,
+and `set-doctrine-owner` changes it.
 
 ### Targets and labels
 
@@ -263,17 +274,17 @@ changes apply to **all configured markets**. `populate-friendly-names` loads
 
 ### Assignment and removal scope
 
-The fitting assignment model links `primary` and `market3`. Assigning to
-`primary` includes market3; a target change for `primary` also applies to
-market3. Deployment is managed separately.
+Each market has its own set of doctrine fits. A change to one market never
+changes another market.
 
 ```bash
 uv run mkts-backend fit-manager assign-market --fit-id=313 --market=deployment
 uv run mkts-backend fit-manager unassign-market --fit-id=313 --market=deployment
 ```
 
-Assignment replaces the fit's market membership; choosing deployment removes
-its primary/market3 assignment. Use `--market=all` to assign everywhere. Pass
+`assign-market` adds a fit that another market already tracks to the selected
+market. `unassign-market` removes it from the selected market. Neither changes
+the other markets. Use `--market=all` to act on every market. Pass
 `--doctrine-id` in place of `--fit-id` to act on a whole doctrine.
 
 `remove` stops tracking a fit in the selected market: it deletes the fit from

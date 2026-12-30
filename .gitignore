@@ -76,3 +76,8 @@ devfiles
 devfiles
 docs/superpowers/
 scripts/update_buildcost.py
+.env-live .env-test
+.env .env.example .env-live .env-test
+.env .env.example .env-live .env-test
+.env-live
+.env-test
